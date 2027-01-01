@@ -5,7 +5,7 @@ macOS app for running parallel Claude Code sessions across git worktrees (versio
 ## Build
 
 - `swift build` — debug build. **Does NOT compile the test target**: a syntactically broken test file builds clean here and only fails under `swift test`.
-- `swift test` — run test suite (783 tests, 58 suites). Run this, not just `swift build`, before claiming anything works.
+- `swift test` — run test suite (801 tests, 60 suites). Run this, not just `swift build`, before claiming anything works.
 - `scripts/bundle.sh` — release build via Xcode; auto-generates BuildInfo.swift; installs to /Applications
 - **Always run `scripts/bundle.sh` after code changes** — it archives via Xcode and installs to /Applications, which `swift build` does not do. It no longer dirties the tree: the committed `BuildInfo.swift` is restored on exit unless `--release` is passed. `--dry-run` stops before the archive.
 
@@ -14,8 +14,9 @@ macOS app for running parallel Claude Code sessions across git worktrees (versio
 ```
 Canopy/App/AppState.swift   — central @MainActor state (~1350 lines), all @Published UI state
 Canopy/Models/              — Codable structs: Project, CanopySettings (+ SandboxBackend enum), ActivityData, PromptLibrary
-Canopy/Services/            — GitService, TerminalSession, ClaudeAgentsService (activity truth source),
-                              ClaudeTranscriptLoader, SessionCostService, ActivityDataService,
+Canopy/Services/            — GitService, TerminalSession, AgentStatus (activity truth source: what agents
+                              report through the terminal, OSC 7501), ClaudeAgentsService (only which
+                              conversation a tab is on), ClaudeTranscriptLoader, SessionCostService, ActivityDataService,
                               NotificationService, SandboxChecker, ContainerImageBuilder, UpdateChecker
 Canopy/Utilities/           — ClaudeSessionFinder (legacy fallback only), ClaudeVersionChecker, ProjectColor
 Canopy/Views/               — SwiftUI components. SandboxBackendUI (in EditProjectSheet.swift) is the

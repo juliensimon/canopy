@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **See why a session is blocked** (#93): hovering a session's dot shows what the
+  agent is waiting for, such as "Needs permission: approve Bash: npm test", and
+  the notification says the same. A turn that ends in an error now turns the dot
+  red instead of looking finished. Needs Claude Code 2.1.295 or later.
+
+### Changed
+- Session status now comes from Claude Code through the terminal, the moment it
+  changes. Canopy no longer runs `claude agents --json` every two seconds; it
+  runs it once after a terminal goes quiet, to follow `/clear`.
+
+### Fixed
+- Opening a tab while `git` or `claude` was running could leave Canopy waiting
+  on that command until the tab was closed, which froze the git status or the
+  session's conversation id.
+
+### Security
+- SwiftTerm 1.21.0, which fixes four advisories in how the terminal reads
+  untrusted output (GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw,
+  GHSA-ggcc-64xw-85x4, GHSA-4fp8-c22g-v2h2). Dragging after a triple-click
+  no longer extends the selection by whole lines.
+
 ## [1.2.1] - 2026-08-23
 
 ### Added

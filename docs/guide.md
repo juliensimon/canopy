@@ -203,7 +203,7 @@ In short: sandboxing protects *your machine* from the agent. It does not protect
 
 ### Working on multiple tasks
 
-Repeat the above for each task. Each gets its own branch and worktree. Switch between them using the tab bar or sidebar. Activity dots show session state: green = working, **amber with a raised hand = blocked waiting on you**, blue check = just finished, grey = idle.
+Repeat the above for each task. Each gets its own branch and worktree. Switch between them using the tab bar or sidebar. Activity dots show session state: green = working, **amber with a raised hand = blocked waiting on you**, red = the last turn failed, blue check = just finished, grey = idle. Hover a dot to see what the session is waiting for.
 
 This is the core value proposition: **true parallel development** where each Claude instance is isolated and focused on one task.
 
@@ -303,9 +303,9 @@ Next to the git pills sits the active session's Claude state: `opus-5 · xhigh �
 
 Two things are worth knowing about what it reports. The count is absolute, not a percentage of the context window: `claude-opus-5` and `claude-opus-5[1m]` look identical in the transcript, so a share-of-window reading would be five times wrong for a long-context session. And the model and effort follow the last *completed* turn — Claude Code writes no transcript record for `/model` or `/effort`, so the bar reports what actually produced a turn rather than what a setting says will happen next. After `/clear` the segment resets within a couple of seconds, because Canopy follows the new conversation the running process switches to.
 
-The right side of the status bar shows an activity strip: one dot per session — green working, amber blocked on you, grey idle — with a summary that leads on what needs you ("1 needs input, 2 working").
+The right side of the status bar shows an activity strip: one dot per session — green working, amber blocked on you, red failed, grey idle — with a summary that leads on what needs you ("1 needs input, 2 working").
 
-Canopy asks Claude Code itself for this, by polling `claude agents --json`, so it can tell a permission prompt apart from a finished turn. That needs a backend that runs Claude on the host: **Off** or **Claude sandbox**. Docker Sandbox and Apple container sessions fall back to the older output-versus-silence heuristic and never go amber.
+Claude Code reports this itself through the terminal, so Canopy can tell a permission prompt apart from a finished turn, and hovering a session's dot shows what it is waiting for. This works with **Off** and **Claude sandbox**; it has not been checked with Docker Sandbox or Apple container. It needs Claude Code 2.1.295 or later. With an older version Canopy falls back to watching for output, marks the status "estimated", and never turns amber.
 
 The sidebar mirrors the same data per session in compact form: a `+N / −N` diffstat, an up-arrow count for commits-ahead, and a pull-request pill if any. This lets you scan the state of every worktree without switching tabs.
 
@@ -360,8 +360,8 @@ Prompts are stored globally in `~/.config/canopy/prompts.json` and shared across
 | Show terminal scroll bar | On | Keeps Claude Code out of the alternate screen buffer (sets `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`) so output flows into the terminal scrollback. Applies to new sessions. |
 | IDE path | `/Applications/Cursor.app` | App used for "Open in IDE" |
 | Terminal path | `/System/Applications/Utilities/Terminal.app` | App used for "Open in Terminal" in session context menus |
-| Notify when sessions finish | On | Show a macOS notification when a background session goes from working to idle |
-| Notify when sessions need input | On | Notify when Claude blocks on a permission prompt. Also fires while Canopy is in front — unless you're already on that exact tab — since the blocked session usually isn't the one on screen. Needs the Off or Claude sandbox backend |
+| Notify when sessions finish | On | Show a macOS notification when a background session finishes a turn, or a turn ends in an error |
+| Notify when sessions need input | On | Notify when Claude blocks on a permission prompt or a question, and say which. Also fires while Canopy is in front — unless you're already on that exact tab — since the blocked session usually isn't the one on screen. Needs Claude Code 2.1.295 or later |
 | Check for updates on launch | On | Check GitHub once a day for a newer release (the Updates section also has a "Check for Updates Now" button) |
 | `gh` CLI path | *auto-detected* | Used for open PR data. Leave blank to use `PATH` lookup; override if Homebrew is in a non-standard location. |
 | `sbx` CLI path | *auto-detected* | Used when the Docker Sandbox backend is enabled. Same auto-detect/override behavior as `gh`. |
