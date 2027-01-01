@@ -147,7 +147,7 @@ struct ProjectResolutionTests {
 
     @Test func sandboxResumeSkippedWhenDockerSbx() {
         // Simulates MainWindow logic: --resume is not appended for the sbx
-        // backend because session files are ephemeral inside its microVM.
+        // backend because session files stay inside its microVM.
         let project = Project(name: "test", repositoryPath: "/tmp", sandboxBackend: .dockerSbx)
         let settings = CanopySettings()
 

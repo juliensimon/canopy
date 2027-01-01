@@ -147,10 +147,20 @@ struct NotificationServiceTests {
         let terminal = state.terminalSession(for: session)
 
         let message = Data("approve Bash: ls".utf8).base64EncodedString()
-        for payload in ["state=working", "state=blocked:kind=permission:msg=\(message)",
-                        "state=working", "state=error", "state=working", "state=done", "state=idle"] {
+        let steps = [
+            ("state=working", ""), ("state=blocked:kind=permission:msg=\(message)", "Needs permission: approve Bash: ls"),
+            ("state=working", ""), ("state=error", "Error"),
+            ("state=working", ""), ("state=done", "Session finished"), ("state=idle", ""),
+        ]
+        for (payload, body) in steps {
             _ = terminal.handleStatusPayload(Array(payload.utf8)[...])
             try await Task.sleep(for: .milliseconds(400))
+            // On a busy machine, the next report could overtake this one's
+            // notification and cancel it.
+            let deadline = Date().addingTimeInterval(10)
+            while expected.contains(body), bodies.last != body, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
         }
 
         #expect(bodies == expected)

@@ -110,11 +110,11 @@ final class TerminalSession: ObservableObject {
     private var hasStopped = false
 
     /// The VM this tab's agent runs in, when it runs in one. Ending the
-    /// `container` command in the terminal does not end the VM.
-    var containerName: String?
+    /// command in the terminal does not end the VM.
+    var vm: SessionVM?
 
     /// Replaced in tests.
-    var stopContainer: (String) -> Void = { SandboxChecker.stopContainer(named: $0) }
+    var stopVM: (SessionVM) -> Void = { SandboxChecker.stop($0) }
 
     func start(frame: CGRect) -> LocalProcessTerminalView {
         if let existing = terminalView {
@@ -279,8 +279,8 @@ final class TerminalSession: ObservableObject {
 
     func stop() {
         hasStopped = true
-        if let containerName { stopContainer(containerName) }
-        containerName = nil
+        if let vm { stopVM(vm) }
+        vm = nil
         if let process = terminalView?.process { Self.hangUp(process) }
         terminalView?.terminate()
         terminalView = nil

@@ -66,7 +66,8 @@ struct SessionSandboxTests {
 
     @Test func claudeCommandWithoutOverrideMatchesProjectResolution() {
         let state = makeState()
-        state.settings.sandboxBackend = .dockerSbx
+        // Not a VM backend: those add the name of the session's own VM.
+        state.settings.sandboxBackend = .claudeNative
         let project = Project(name: "p", repositoryPath: "/tmp")
         state.projects = [project]
         let session = SessionInfo(name: "s", workingDirectory: "/tmp", projectId: project.id)
@@ -281,7 +282,7 @@ struct SessionSandboxTests {
         )
 
         let command = state.claudeCommand(for: session)
-        #expect(command.contains("claude . '/Users/x/dev/repo' --"))
+        #expect(command.contains(" claude . '/Users/x/dev/repo'; }"))
     }
 
     @Test func nonWorktreeSessionOnDockerSbxGetsNoExtraWorkspace() {
@@ -294,7 +295,9 @@ struct SessionSandboxTests {
             sandboxBackend: .dockerSbx
         )
 
-        #expect(!state.claudeCommand(for: session).contains("claude . "))
+        let command = state.claudeCommand(for: session)
+        #expect(command.contains(" claude .; }"))
+        #expect(!command.contains("/Users/x/dev/repo"))
     }
 
     // MARK: - Main-repo tool access (--add-dir)

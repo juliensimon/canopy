@@ -114,8 +114,8 @@ struct ClosedContainerTests {
         defer { try? FileManager.default.removeItem(atPath: dir) }
         var stopped: [String] = []
         let terminal = state.terminalSession(for: session)
-        terminal.stopContainer = { stopped.append($0) }
-        terminal.containerName = "canopy-x"
+        terminal.stopVM = { stopped.append($0.name) }
+        terminal.vm = SessionVM(backend: .appleContainer, name: "canopy-x")
         state.performCloseSession(id: session.id)
         #expect(stopped == ["canopy-x"])
     }
@@ -125,8 +125,8 @@ struct ClosedContainerTests {
         defer { try? FileManager.default.removeItem(atPath: dir) }
         var stopped: [String] = []
         let terminal = state.terminalSession(for: session)
-        terminal.stopContainer = { stopped.append($0) }
-        terminal.containerName = "canopy-x"
+        terminal.stopVM = { stopped.append($0.name) }
+        terminal.vm = SessionVM(backend: .appleContainer, name: "canopy-x")
         state.stopAllSessions()
         #expect(stopped == ["canopy-x"])
     }
@@ -135,7 +135,7 @@ struct ClosedContainerTests {
         let (state, session, dir) = makeState()
         defer { try? FileManager.default.removeItem(atPath: dir) }
         var stopped: [String] = []
-        state.terminalSession(for: session).stopContainer = { stopped.append($0) }
+        state.terminalSession(for: session).stopVM = { stopped.append($0.name) }
         state.performCloseSession(id: session.id)
         #expect(stopped.isEmpty)
     }

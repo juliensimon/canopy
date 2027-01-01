@@ -818,6 +818,10 @@ final class AppState: ObservableObject {
         // verified on CLI 2.1.224, reading a main-repo file from a worktree
         // session under `--permission-mode manual` is refused outright.
         var flags = resolvedClaudeFlags(for: session)
+        // Not with sbx, which starts Claude without permission checks. There
+        // the flag only makes Claude ask, at every start and with "No" chosen,
+        // whether to trust the folder.
+        guard sandboxBackend(for: session) != .dockerSbx else { return flags }
         for path in extraMountPaths(for: session) {
             let resolved = SandboxBackend.realResolvedPath(path)
             if !resolved.isEmpty {
@@ -837,8 +841,31 @@ final class AppState: ObservableObject {
             containerFlags: project?.containerFlags ?? settings.containerFlags,
             extraMountPaths: extraMounts,
             disableAltScreen: settings.disableAltScreen,
-            containerName: SandboxBackend.containerName(for: session.id)
+            vmName: vm(for: session)?.name
         )
+    }
+
+    /// The VM this session's agent runs in, which ends only when Canopy stops
+    /// it. nil when there is none, or when the person's own flags name it.
+    func vm(for session: SessionInfo) -> SessionVM? {
+        let project = projects.first { $0.id == session.projectId }
+        let backend = sandboxBackend(for: session)
+        switch backend {
+        case .off, .claudeNative:
+            return nil
+        case .appleContainer:
+            guard !(project?.containerFlags ?? settings.containerFlags).contains("--name") else { return nil }
+            return SessionVM(backend: backend, name: SandboxBackend.containerName(for: session.id))
+        case .dockerSbx:
+            guard !(project?.sbxFlags ?? settings.sbxFlags).contains("--name") else { return nil }
+            // A second tab on the same folder gets its own, because stopping
+            // a sandbox ends every agent in it.
+            let taken = terminalSessions.filter { $0.key != session.id }.compactMap { $0.value.vm?.name }
+            let first = SandboxBackend.dockerSandboxName(for: session.workingDirectory)
+            var name = first, count = 1
+            while taken.contains(name) { count += 1; name = "\(first)-\(count)" }
+            return SessionVM(backend: backend, name: name)
+        }
     }
 
     /// The full command used to launch `claude` for a session, plus the
@@ -866,8 +893,8 @@ final class AppState: ObservableObject {
         let backend = sandboxBackend(for: session)
         var assignedId: String?
 
-        // Skipped for sbx -- its session files live inside the ephemeral
-        // microVM, so neither resuming nor assigning means anything there.
+        // Skipped for sbx -- its session files live inside the microVM, where
+        // `transcriptExists` cannot see them.
         // The Apple container backend mounts ~/.claude from the host.
         if backend.supportsResume {
             if let existing = session.claudeSessionId, UUID(uuidString: existing) != nil,

@@ -69,17 +69,17 @@ struct SandboxChecker {
         await succeeds("which \(name)")
     }
 
-    /// Stops a container and returns at once, because an app that is quitting
-    /// cannot wait. `--rm` in the launch command then removes it.
-    static func stopContainer(named name: String) {
+    /// Stops a session's VM and returns at once, because an app that is
+    /// quitting cannot wait.
+    static func stop(_ vm: SessionVM) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: loginShell())
-        process.arguments = ["-ilc", "container stop \(SandboxBackend.shellSingleQuoted(name))"]
+        process.arguments = ["-ilc", vm.stopCommand]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch {
-            NSLog("Canopy: could not stop container %@ (%@)", name, "\(error)")
+            NSLog("Canopy: could not stop %@ (%@)", vm.name, "\(error)")
         }
     }
 

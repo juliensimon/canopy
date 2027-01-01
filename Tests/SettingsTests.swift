@@ -605,7 +605,7 @@ struct SettingsTests {
     }
 
     /// The mount fixes git, not session persistence: JSONLs still live inside
-    /// the ephemeral microVM, so --resume must stay off for this backend.
+    /// the microVM, so --resume must stay off for this backend.
     @Test func dockerSbxStillDoesNotSupportResume() {
         #expect(!SandboxBackend.dockerSbx.supportsResume)
     }
@@ -666,7 +666,8 @@ struct SettingsTests {
         #expect(SandboxBackendUI.description(for: .off).contains("No isolation"))
         #expect(SandboxBackendUI.description(for: .claudeNative).contains("Bash only"))
         #expect(SandboxBackendUI.description(for: .claudeNative).contains("reads are only deny-listed"))
-        #expect(SandboxBackendUI.description(for: .dockerSbx).contains("resume does not work"))
+        #expect(SandboxBackendUI.description(for: .dockerSbx).contains("always without permission prompts"))
+        #expect(SandboxBackendUI.description(for: .dockerSbx).contains("does not resume"))
     }
 
 }

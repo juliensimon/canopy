@@ -222,15 +222,13 @@ struct SessionView: View {
                     // A daemon that stopped after the project was configured (e.g. a
                     // reboot) would otherwise surface a cryptic runtime error in the
                     // terminal instead of an actionable hint.
-                    if backend == .appleContainer {
-                        terminalSession.containerName = SandboxBackend.containerName(for: session.id)
-                    }
+                    terminalSession.vm = appState.vm(for: session)
                     Task { @MainActor in
                         let status = await SandboxChecker.check(backend: backend)
-                        if status == .available, let name = terminalSession.containerName {
+                        if status == .available, let vm = terminalSession.vm {
                             // One left by a crash would keep its agent going,
-                            // and its name would stop this one from starting.
-                            _ = await SandboxChecker.succeeds("container stop \(name)")
+                            // and its name can stop this one from starting.
+                            _ = await SandboxChecker.succeeds(vm.stopCommand)
                         }
                         try? await Task.sleep(for: .milliseconds(500))
                         guard !Task.isCancelled else { return }

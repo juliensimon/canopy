@@ -17,17 +17,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session status now comes from Claude Code through the terminal, the moment it
   changes. Canopy no longer runs `claude agents --json` every two seconds; it
   runs it once after a terminal goes quiet, to follow `/clear`.
+- A status counts only while the program that sent it is in front of the
+  terminal, so an agent that was killed, or suspended with Ctrl+Z, no longer
+  looks busy.
+- A session has one notification at a time. A new one replaces the last.
+- SwiftTerm is now 1.21.0. With it, dragging after a triple-click no longer
+  extends the selection by whole lines.
 
 ### Fixed
+- **Closing a tab ends what runs in it.** The shell ignored the signal it was
+  sent, and a Docker or Apple container sandbox is a virtual machine that
+  outlives its terminal, so an agent could keep working, and spending, out of
+  sight. A tab closed with its split open could even start a new agent.
+- **Docker Sandbox sessions start more than once.** With a worktree, or with
+  `--memory` in the sandbox flags, the second launch ended in an error from
+  `sbx`. Two projects with a worktree of the same name could not both start.
+  Claude no longer asks whether to trust the main repository at every launch.
+  Each folder now has its own sandbox, called `canopy-<folder>-<code>`; those
+  named `claude-<folder>` are no longer used, and `sbx rm` removes them.
 - Opening a tab while `git` or `claude` was running could leave Canopy waiting
   on that command until the tab was closed, which froze the git status or the
   session's conversation id.
 
 ### Security
-- SwiftTerm 1.21.0, which fixes four advisories in how the terminal reads
-  untrusted output (GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw,
-  GHSA-ggcc-64xw-85x4, GHSA-4fp8-c22g-v2h2). Dragging after a triple-click
-  no longer extends the selection by whole lines.
+- Programs in the terminal can no longer read the clipboard. Showing a file was
+  enough to ask for it. They can still write to it, which is how Claude Code
+  copies.
+- SwiftTerm 1.21.0 fixes four advisories in how the terminal reads untrusted
+  output (GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw, GHSA-ggcc-64xw-85x4,
+  GHSA-4fp8-c22g-v2h2).
+- The repository's own secret scan had no rules, so it passed whatever it was
+  given. It has them now, and the full history is clean.
 
 ## [1.2.1] - 2026-08-23
 

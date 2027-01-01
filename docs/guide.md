@@ -111,13 +111,14 @@ The practical consequence: **anything Claude does without shelling out is not in
 Runs Claude inside a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) microVM. The command becomes:
 
 ```
-sbx run [sbx-flags] claude -- [claude-flags]                      # plain session
-sbx run [sbx-flags] claude . '<main-repo>' -- [claude-flags]      # worktree session
+sbx create --name <name> [sbx-flags] claude . ['<main-repo>']     # first launch in this folder
+sbx run --name <name> claude -- [claude-flags]                    # every launch
 ```
 
-Extra workspaces are positional arguments to `sbx run`, and naming any of them means naming the working directory as `.` too — hence both appear for a worktree session.
+Each folder gets one sandbox, called `canopy-<folder>-<code>`. Closing the tab or quitting Canopy stops it, and the next launch starts it again with everything installed in it. `sbx ls` lists them, and `sbx rm <name>` deletes one, along with its conversations. The sandbox flags apply when a sandbox is made, so delete it after changing them.
 
-- **Session resume is disabled** -- session files (`~/.claude/projects/`) live inside the ephemeral microVM and don't persist across runs. It is the only backend without resume, which is why the picker labels it legacy
+- **There are no permission prompts.** `sbx` starts Claude with `--dangerously-skip-permissions`, whatever your Claude flags say
+- **Canopy does not resume the conversation.** It stays inside the microVM, so a relaunched session starts empty. Type `/resume` to pick it up. This is the only backend without automatic resume, which is why the picker labels it legacy
 - Worktree sessions pass the project's main repository as an extra sbx workspace. Without it the worktree's `.git` file points at a path that doesn't exist inside the sandbox and **every** git command fails
 
 #### Apple container
@@ -167,7 +168,7 @@ Sandboxing limits what an autonomous agent can reach if it misbehaves (a bad com
 - **Claude's own state** (`~/.claude`, `~/.claude.json`) is writable — that's what makes login persistence and session resume work. An agent could in principle alter its own configuration; if a sandboxed session behaved oddly, `~/.claude/settings.json` and `~/.claude.json` are worth a glance.
 - **Outbound network is unrestricted** (Claude needs its API). Anything the agent can read — your repo's code and any secrets in it or in copied `.env` files — it can also transmit. Sandboxing is not an exfiltration barrier.
 - **Claude sandbox (Bash only) protects far less than the above.** It confines Bash and nothing else, confines writes to an allowlist but filters reads only through a deny-list (so credentials are readable), and shares the kernel and your user session. Treat it as a guardrail against an over-eager command, not as an isolation boundary.
-- **Worktree sessions can read the main repository** on every backend: Canopy passes `--add-dir <main repo>` so Claude's own tool boundary matches what is mounted. Session Info shows the exact flags a session launched with.
+- **Worktree sessions can read the main repository** on every backend. Canopy passes `--add-dir <main repo>` so Claude's own tool boundary matches what is mounted; Docker Sandbox doesn't need it, because Claude runs without permission checks there. Session Info shows the exact flags a session launched with.
 
 In short: sandboxing protects *your machine* from the agent. It does not protect *the project it's working on*, and it doesn't replace reviewing what the agent did.
 
@@ -301,11 +302,11 @@ A thin status bar runs along the bottom of the window. For the active session it
 
 Next to the git pills sits the active session's Claude state: `opus-5 · xhigh · 402.3K` — the model that produced its most recent turn, the reasoning effort, and the size of the context that turn had to read (fresh input plus both cache tiers). Hover it for the exact figure and the full model ID. The segment disappears for a session that has never run Claude.
 
-Two things are worth knowing about what it reports. The count is absolute, not a percentage of the context window: `claude-opus-5` and `claude-opus-5[1m]` look identical in the transcript, so a share-of-window reading would be five times wrong for a long-context session. And the model and effort follow the last *completed* turn — Claude Code writes no transcript record for `/model` or `/effort`, so the bar reports what actually produced a turn rather than what a setting says will happen next. After `/clear` the segment resets within a couple of seconds, because Canopy follows the new conversation the running process switches to.
+Two things are worth knowing about what it reports. The count is absolute, not a percentage of the context window: `claude-opus-5` and `claude-opus-5[1m]` look identical in the transcript, so a share-of-window reading would be five times wrong for a long-context session. And the model and effort follow the last *completed* turn — Claude Code writes no transcript record for `/model` or `/effort`, so the bar reports what actually produced a turn rather than what a setting says will happen next. After `/clear` the segment resets within a couple of seconds, because Canopy follows the new conversation the running process switches to. It cannot do that inside an Apple container: there, the segment stays on the old conversation, and so does the next launch.
 
 The right side of the status bar shows an activity strip: one dot per session — green working, amber blocked on you, red failed, grey idle — with a summary that leads on what needs you ("1 needs input, 2 working").
 
-Claude Code reports this itself through the terminal, so Canopy can tell a permission prompt apart from a finished turn, and hovering a session's dot shows what it is waiting for. This works with **Off** and **Claude sandbox**; it has not been checked with Docker Sandbox or Apple container. It needs Claude Code 2.1.295 or later. With an older version Canopy falls back to watching for output, marks the status "estimated", and never turns amber.
+Claude Code reports this itself through the terminal, so Canopy can tell a permission prompt apart from a finished turn, and hovering a session's dot shows what it is waiting for. This works with **Off** and **Claude sandbox**, inside a Docker Sandbox or an Apple container too. Inside `tmux`, the status is an estimate. It needs Claude Code 2.1.295 or later. With an older version Canopy falls back to watching for output, marks the status "estimated", and never turns amber.
 
 The sidebar mirrors the same data per session in compact form: a `+N / −N` diffstat, an up-arrow count for commits-ahead, and a pull-request pill if any. This lets you scan the state of every worktree without switching tabs.
 
@@ -407,7 +408,7 @@ All configuration lives in `~/.config/canopy/`:
 - **Per-turn attribution**: each Claude turn in the transcript is labelled with the model and reasoning effort that produced it (e.g. `opus-5 · xhigh`). Older transcripts, and models with no effort setting, simply show less. **Copy** includes it, so a transcript pasted into an issue says which model wrote which turn.
 - **Show Transcript**: Right-click a session > Show Transcript… for a clean scrollable view of the conversation. When Claude Code is running, Canopy reads the structured JSONL session log (`~/.claude/projects/...`) and renders user/assistant turns with markdown formatting. The Copy button (⌘⇧C) puts the formatted markdown on the clipboard -- handy for pasting into PR descriptions or notes.
 - **Scrolling and the alternate screen buffer**: Claude Code ≥ 2.1.206 renders in the alternate screen buffer (DECSET 1049) by default, which has no scrollback by terminal protocol design -- the scroll bar disappears and the viewport can't scroll back. Canopy opts out by default via the **Show terminal scroll bar** setting (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`). Turn it off if you prefer Claude Code's alt-screen rendering; use Show Transcript to read history, or `Cmd+F` to search.
-- **Session resume**: Canopy assigns each session its own conversation ID at launch and resumes that exact one afterwards, so you continue where you left off. Reopening a worktree that already has history adopts its most recent conversation. Note: Docker Sandbox (sbx) sessions are not resumable -- their session data lives inside the ephemeral microVM and is discarded when the sandbox stops. Every other backend resumes normally.
+- **Session resume**: Canopy assigns each session its own conversation ID at launch and resumes that exact one afterwards, so you continue where you left off. Reopening a worktree that already has history adopts its most recent conversation. Docker Sandbox (sbx) is the exception: its conversations stay inside the microVM, where `/resume` finds them. Every other backend resumes normally.
 - **Worktree base directory**: By default, worktrees are created at `../canopy-worktrees/<project>/` (as siblings of your repo). Override this per-project if you prefer a different location.
 - **Quick rebuild**: Run `bash scripts/bundle.sh` then `open /Applications/Canopy.app`.
 
