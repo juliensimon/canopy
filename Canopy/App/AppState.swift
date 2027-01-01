@@ -288,7 +288,7 @@ final class AppState: ObservableObject {
 
         switch kind {
         case .finished, .failed:
-            guard settings.notifyOnFinish, !NSApp.isActive else { return }
+            guard settings.notifyOnFinish, !NSApplication.shared.isActive else { return }
         case .needsInput:
             // Unlike the others, this fires even when Canopy is the active app
             // -- unless the blocked session IS the tab on screen, where you can
@@ -296,7 +296,7 @@ final class AppState: ObservableObject {
             // another blocks, and a blocked session stays blocked until
             // answered.
             guard settings.notifyOnNeedsInput,
-                  !NSApp.isActive || sessionId != activeSessionId else { return }
+                  !NSApplication.shared.isActive || sessionId != activeSessionId else { return }
         }
 
         let projectName = projects.first(where: { $0.id == session.projectId })?.name
@@ -516,7 +516,8 @@ final class AppState: ObservableObject {
         let sessionId = session.id
         let path = ClaudeTranscriptLoader.sessionFilePath(
             workingDirectory: session.workingDirectory,
-            sessionId: claudeSessionId
+            sessionId: claudeSessionId,
+            claudeFolder: agentEnvironment?.folder(.claude) ?? ClaudeSessionFinder.standardClaudeFolder
         )
 
         // Off the main actor: this runs on a timer and touches the filesystem,
@@ -674,7 +675,7 @@ final class AppState: ObservableObject {
             case .orderedAscending:
                 let displayVersion = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
                 updateStatus = .available(version: displayVersion, url: release.htmlUrl)
-                if !NSApp.isActive {
+                if !NSApplication.shared.isActive {
                     NotificationService.shared.postUpdateAvailable(version: displayVersion)
                 }
             case .orderedSame, .orderedDescending:

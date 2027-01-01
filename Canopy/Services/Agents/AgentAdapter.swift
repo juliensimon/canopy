@@ -28,6 +28,11 @@ protocol AgentAdapter: Sendable {
     func newConversationIds(
         folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
     ) -> [String]
+    /// Changes when the conversation does. Nil when nothing has been saved.
+    func transcriptStamp(id: String, folder: String, in environment: AgentEnvironment) -> String?
+    /// What was said, in order. Throws `UnreadableTranscript` when it is there
+    /// but in a form this version does not know.
+    func transcript(id: String, folder: String, in environment: AgentEnvironment) async throws -> [TranscriptMessage]
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
 }

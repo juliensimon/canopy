@@ -60,12 +60,12 @@ enum ClaudeTranscriptLoader {
     /// First match wins, so `command` beats `description` for Bash calls,
     /// `file_path` beats `description` for Read/Write, etc.
     private static let preferredInputKeys = [
-        "command", "file_path", "pattern", "query", "url", "subagent_type", "description",
+        "command", "file_path", "pattern", "query", "url", "subagent_type", "path", "description",
     ]
 
     /// Cap on tool-result preview length. Larger values bloat the transcript;
     /// the full output is still available in `getFullText()` via the raw view.
-    private static let toolResultMaxLength = 600
+    static let toolResultMaxLength = 600
 
     /// Renders a model id and reasoning effort as one compact label, e.g.
     /// `claude-opus-5` + `xhigh` -> `opus-5 · xhigh`. Nil when neither is
@@ -87,18 +87,17 @@ enum ClaudeTranscriptLoader {
     }
 
     static func load(path: String) throws -> [TranscriptMessage] {
-        let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
         var messages: [TranscriptMessage] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let lineString = String(line)
-            guard let lineData = lineString.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else { continue }
-            if let message = parseEntry(obj, line: lineString) {
+        var isKnown = false, hasLines = false
+        try JSONLines.forEach(in: path) { line in
+            guard let obj = JSONLines.object(line) else { return }
+            hasLines = true
+            isKnown = isKnown || obj["type"] is String
+            if let message = parseEntry(obj, line: String(decoding: line, as: UTF8.self)) {
                 messages.append(message)
             }
         }
+        if hasLines, !isKnown { throw UnreadableTranscript.newFormat(ClaudeAdapter()) }
         return messages
     }
 
@@ -107,7 +106,7 @@ enum ClaudeTranscriptLoader {
     /// `## You` / `## Claude` section headers (collapsed across consecutive
     /// same-role messages), text blocks verbatim, tool calls and results as
     /// the same compact `🔧` / `↳` lines.
-    static func plainText(messages: [TranscriptMessage]) -> String {
+    static func plainText(messages: [TranscriptMessage], agentName: String = "Claude") -> String {
         var lines: [String] = []
         var currentRole: TranscriptMessage.Role?
         var currentAttribution: String?
@@ -117,7 +116,7 @@ enum ClaudeTranscriptLoader {
             // pasted into an issue must say which model produced which turn.
             if message.role != currentRole || message.attribution != currentAttribution {
                 if !lines.isEmpty { lines.append("") }
-                var header = "## " + (message.role == .user ? "You" : "Claude")
+                var header = "## " + (message.role == .user ? "You" : agentName)
                 if let attribution = message.attribution {
                     header += " — \(attribution)"
                 }
@@ -238,7 +237,7 @@ enum ClaudeTranscriptLoader {
         return out
     }
 
-    private static func toolHint(from input: [String: Any]?) -> String {
+    static func toolHint(from input: [String: Any]?) -> String {
         guard let input else { return "" }
         for key in preferredInputKeys {
             if let value = input[key] {
@@ -267,7 +266,7 @@ enum ClaudeTranscriptLoader {
         return ""
     }
 
-    private static func truncated(_ s: String, max: Int) -> String {
+    static func truncated(_ s: String, max: Int) -> String {
         if s.count <= max { return s }
         let end = s.index(s.startIndex, offsetBy: max - 1)
         return String(s[..<end]) + "…"
