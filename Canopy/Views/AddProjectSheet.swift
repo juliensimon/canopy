@@ -15,7 +15,11 @@ struct AddProjectSheet: View {
     @State private var overrideClaude = false
     @State private var autoStartClaude: Bool
     @State private var claudeFlags: String
-    @State private var sandboxBackend: SandboxBackend
+    @State private var sandboxChoice: SandboxChoice
+    private var sandboxBackend: SandboxBackend {
+        get { sandboxChoice.backend ?? .off }
+        nonmutating set { sandboxChoice = SandboxChoice(newValue) }
+    }
     @State private var sbxFlags: String
     @State private var containerImage = ""
     @State private var containerFlags = ""
@@ -29,7 +33,7 @@ struct AddProjectSheet: View {
         let seeds = ClaudeOverrideDefaults(project: nil, settings: settings)
         self._autoStartClaude = State(initialValue: seeds.autoStartClaude)
         self._claudeFlags = State(initialValue: seeds.claudeFlags)
-        self._sandboxBackend = State(initialValue: seeds.sandboxBackend)
+        self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
     }
     @State private var sandboxStatus: SandboxChecker.Status?
@@ -168,8 +172,9 @@ struct AddProjectSheet: View {
                         .padding(.leading, 16)
 
                         Picker("Sandbox", selection: Binding(
-                            get: { sandboxBackend },
-                            set: { newValue in
+                            get: { sandboxChoice },
+                            set: { choice in
+                                guard let newValue = choice.backend else { return }
                                 if newValue == .off {
                                     sandboxBackend = .off
                                     sandboxStatus = nil
@@ -186,17 +191,14 @@ struct AddProjectSheet: View {
                                 }
                             }
                         )) {
-                            Text(SandboxBackend.off.displayName).tag(SandboxBackend.off)
-                            Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend.claudeNative)
-                            Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend.dockerSbx)
-                            Text(SandboxBackend.appleContainer.displayName).tag(SandboxBackend.appleContainer)
+                            SandboxBackendUI.choices(saved: sandboxChoice)
                         }
                             .font(.subheadline)
                             .padding(.leading, 16)
                             .disabled(checkingSandbox)
                         // Same caveats as Settings: a security choice should
                         // explain itself wherever it is offered.
-                        Text(SandboxBackendUI.description(for: sandboxBackend))
+                        Text(SandboxBackendUI.description(for: sandboxChoice))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 16)

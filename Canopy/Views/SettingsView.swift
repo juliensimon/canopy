@@ -14,7 +14,11 @@ struct SettingsView: View {
     @State private var notifyOnNeedsInput: Bool
     @State private var disableAltScreen: Bool
     @State private var checkForUpdatesOnLaunch: Bool
-    @State private var sandboxBackend: SandboxBackend
+    @State private var sandboxChoice: SandboxChoice
+    private var sandboxBackend: SandboxBackend {
+        get { sandboxChoice.backend ?? .off }
+        nonmutating set { sandboxChoice = SandboxChoice(newValue) }
+    }
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -41,7 +45,7 @@ struct SettingsView: View {
         self._notifyOnNeedsInput = State(initialValue: settings.notifyOnNeedsInput)
         self._disableAltScreen = State(initialValue: settings.disableAltScreen)
         self._checkForUpdatesOnLaunch = State(initialValue: settings.checkForUpdatesOnLaunch)
-        self._sandboxBackend = State(initialValue: settings.sandboxBackend)
+        self._sandboxChoice = State(initialValue: settings.sandboxChoice)
         self._sbxFlags = State(initialValue: settings.sbxFlags)
         self._containerImage = State(initialValue: settings.containerImage)
         self._containerFlags = State(initialValue: settings.containerFlags)
@@ -111,8 +115,9 @@ struct SettingsView: View {
                                 Divider()
 
                                 Picker("Sandbox", selection: Binding(
-                                    get: { sandboxBackend },
-                                    set: { newValue in
+                                    get: { sandboxChoice },
+                                    set: { choice in
+                                        guard let newValue = choice.backend else { return }
                                         if newValue == .off {
                                             sandboxBackend = .off
                                             sandboxStatus = nil
@@ -121,14 +126,11 @@ struct SettingsView: View {
                                         }
                                     }
                                 )) {
-                                    Text(SandboxBackend.off.displayName).tag(SandboxBackend.off)
-                                    Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend.claudeNative)
-                                    Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend.dockerSbx)
-                                    Text(SandboxBackend.appleContainer.displayName).tag(SandboxBackend.appleContainer)
+                                    SandboxBackendUI.choices(saved: sandboxChoice)
                                 }
                                 .disabled(checkingSandbox)
 
-                                Text(SandboxBackendUI.description(for: sandboxBackend))
+                                Text(SandboxBackendUI.description(for: sandboxChoice))
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
 
@@ -503,7 +505,7 @@ struct SettingsView: View {
         settings.notifyOnNeedsInput = notifyOnNeedsInput
         settings.disableAltScreen = disableAltScreen
         settings.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
-        settings.sandboxBackend = sandboxBackend
+        settings.sandboxChoice = sandboxChoice
         settings.sbxFlags = sbxFlags
         settings.containerImage = containerImage
         settings.containerFlags = containerFlags
@@ -514,11 +516,10 @@ struct SettingsView: View {
         // user believe their (possibly security-relevant) choice persisted.
         // Through appState's path, not the global default: otherwise a save
         // would escape an injected config dir and hit the real file.
-        guard settings.save(to: appState.settingsFilePath) else {
+        guard appState.saveSettings(settings) else {
             saveError = "Could not write \(appState.settingsFilePath)"
             return
         }
-        appState.settings = settings
         dismiss()
     }
 }

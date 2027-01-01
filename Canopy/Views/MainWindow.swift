@@ -13,6 +13,11 @@ struct MainWindow: View {
                 Sidebar()
             } detail: {
                 VStack(spacing: 0) {
+                    if let problem = appState.stateProblem {
+                        StateProblemBanner(problem: problem) { appState.stateProblem = nil }
+                        Divider()
+                    }
+
                     if !appState.sessions.isEmpty {
                         SessionTabBar()
                         Divider()
@@ -165,6 +170,28 @@ struct MainWindow: View {
             return NSImage(contentsOfFile: resourcesDir)
         }
         return nil
+    }
+}
+
+/// Says that saved state could not be read or written. Silence here is how a
+/// whole window of tabs used to disappear.
+private struct StateProblemBanner: View {
+    let problem: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+                .accessibilityHidden(true)
+            Text(problem)
+                .font(.callout)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Dismiss", action: dismiss)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
 

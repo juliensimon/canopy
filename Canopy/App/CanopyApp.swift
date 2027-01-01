@@ -5,6 +5,22 @@ import UserNotifications
 /// as a foreground application. Without this, SPM-built executables appear
 /// as background processes — windows show up but don't receive keyboard events.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var stateLock: StateLock?
+
+    /// Before any window exists, so that a second copy neither loads nor saves.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        stateLock = StateLock(configDir: AppState.defaultConfigDir)
+        guard stateLock == nil else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Canopy is already open with these sessions"
+        alert.informativeText = "Two copies would overwrite each other's tabs. This one will quit."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        exit(0) // not terminate(_:), which saves the tabs on the way out
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)

@@ -95,6 +95,13 @@ final class AppState: ObservableObject {
     private let lastUpdateCheckKey = "canopy.lastUpdateCheck"
     private let updateCheckInterval: TimeInterval = 24 * 60 * 60
 
+    /// What went wrong reading or writing saved state, in words for the user.
+    @Published var stateProblem: String?
+
+    /// Files that could not be read. Saving over one would destroy it.
+    private var unreadableFiles: Set<String> = []
+    private var didLoadSessions = false
+
     /// When true, session mutations skip saving (app is terminating).
     var isTerminating = false
 
@@ -103,13 +110,15 @@ final class AppState: ObservableObject {
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
     private let configDir: String
 
+    static var defaultConfigDir: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
+    }
+
     init(configDir: String? = nil) {
-        let resolvedConfigDir = configDir
-            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
+        let resolvedConfigDir = configDir ?? Self.defaultConfigDir
         self.configDir = resolvedConfigDir
-        self.settings = CanopySettings.load(
-            from: (resolvedConfigDir as NSString).appendingPathComponent("settings.json")
-        )
+        self.settings = CanopySettings()
+        if let saved = load(settingsFile) { settings = saved }
         installKeyboardShortcutObservers()
     }
 
@@ -1195,54 +1204,69 @@ final class AppState: ObservableObject {
 
     // MARK: - Persistence
 
-    /// Projects are saved to <configDir>/projects.json
-    private var projectsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("projects.json")
+    private var sessionsFile: StateFile<LossyArray<SessionInfo>> { StateFile("sessions", label: "tabs", configDir: configDir) }
+    private var projectsFile: StateFile<LossyArray<Project>> { StateFile("projects", label: "projects", configDir: configDir) }
+    private var promptsFile: StateFile<LossyArray<SavedPrompt>> { StateFile("prompts", label: "prompts", configDir: configDir) }
+    private var settingsFile: StateFile<CanopySettings> { StateFile("settings", label: "settings", configDir: configDir) }
+
+    /// Shown to the user when settings cannot be written.
+    var settingsFilePath: String { settingsFile.path }
+
+    /// Nil when nothing was saved yet.
+    private func load<Value>(_ file: StateFile<Value>) -> Value? {
+        unreadableFiles.remove(file.path)
+        switch file.load() {
+        case .none:
+            return nil
+        case .value(let value):
+            return value
+        case .recovered(let value, let copy):
+            report("Some of your \(file.label) could not be read. The damaged file is kept at \(copy).")
+            return value
+        case .failed(let reason):
+            unreadableFiles.insert(file.path)
+            report("Canopy could not read your \(file.label), and won't save changes to them until it can. \(reason)")
+            return .afterLosingEverything
+        }
     }
 
-    private var sessionsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("sessions.json")
+    @discardableResult
+    private func save<Value>(_ value: Value, to file: StateFile<Value>) -> Bool {
+        guard !unreadableFiles.contains(file.path) else { return false }
+        let problem = "Canopy could not save your \(file.label)."
+        do {
+            try file.save(value)
+            stateProblem = stateProblem?.components(separatedBy: "\n").filter { !$0.hasPrefix(problem) }.joined(separator: "\n")
+            if stateProblem?.isEmpty == true { stateProblem = nil }
+            return true
+        } catch {
+            NSLog("Canopy: failed to write %@ (%@)", file.path, "\(error)")
+            report("\(problem) \(error.localizedDescription)")
+            return false
+        }
     }
 
-    /// Settings live in the same injected dir as sessions and projects, so a
-    /// temp config dir isolates all three. Not private: SettingsView writes
-    /// through this rather than the global default path.
-    var settingsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("settings.json")
+    private func report(_ problem: String) {
+        let known = stateProblem?.components(separatedBy: "\n") ?? []
+        guard !known.contains(problem) else { return }
+        stateProblem = (known + [problem]).joined(separator: "\n")
     }
 
-    private var promptsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("prompts.json")
+    /// Returns false when the settings could not be written, and then changes
+    /// nothing: someone who picked a sandbox must not find out at the next
+    /// launch that it was never saved.
+    func saveSettings(_ new: CanopySettings) -> Bool {
+        guard save(new, to: settingsFile) else { return false }
+        settings = new
+        return true
     }
 
     func loadPrompts() {
-        let path = promptsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Back up before decoding so a corrupt prompt library is preserved
-        // rather than silently dropped and overwritten with [] on the next save.
-        let backupPath = (path as NSString).deletingPathExtension + ".backup.json"
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard let decoded = try? JSONDecoder().decode([SavedPrompt].self, from: data) else {
-            NSLog("Canopy: prompts.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
-        prompts = decoded
+        if let saved = load(promptsFile) { prompts = saved.elements }
     }
 
     func savePrompts() {
-        guard let data = try? JSONEncoder().encode(prompts) else { return }
-        // Atomic write so a crash mid-write can't corrupt the file (which would
-        // then decode to nothing and be lost on the next save).
-        do {
-            try data.write(to: URL(fileURLWithPath: promptsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", promptsFilePath, "\(error)")
-        }
+        save(LossyArray(prompts), to: promptsFile)
     }
 
     func sendPrompt(_ prompt: SavedPrompt, to session: SessionInfo) {
@@ -1269,38 +1293,19 @@ final class AppState: ObservableObject {
 
     func saveSessions() {
         guard !isTerminating else { return }
-        guard let data = try? JSONEncoder().encode(sessions) else {
-            NSLog("Canopy: failed to encode sessions for persistence")
-            return
-        }
-        // Atomic: a crash mid-write must not corrupt the file (a corrupt
-        // file decodes as no sessions, and the next save makes that final).
-        do {
-            try data.write(to: URL(fileURLWithPath: sessionsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", sessionsFilePath, "\(error)")
-        }
+        save(LossyArray(sessions), to: sessionsFile)
     }
 
     /// Save sessions and mark as terminating so cleanup doesn't overwrite the file.
     func saveSessionsBeforeTermination() {
-        guard let data = try? JSONEncoder().encode(sessions) else { return }
-        try? data.write(to: URL(fileURLWithPath: sessionsFilePath), options: .atomic)
+        // Quitting before the tabs were loaded must not save "no tabs".
+        if didLoadSessions || !sessions.isEmpty { saveSessions() }
         isTerminating = true
     }
 
     func loadSessions() {
-        let path = sessionsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Backup before decoding, like projects.json -- if this file is
-        // corrupt, the next save would otherwise overwrite it with [].
-        let backupPath = (path as NSString).deletingPathExtension + ".backup.json"
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard var decoded = try? JSONDecoder().decode([SessionInfo].self, from: data) else {
-            NSLog("Canopy: sessions.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
+        didLoadSessions = true
+        guard var decoded = load(sessionsFile)?.elements else { return }
         // Fill in missing Claude session IDs from disk -- never overwrite one
         // we already have. An established id is user data: the newest-mtime
         // heuristic cannot tell which conversation belongs to which tab, so an
@@ -1316,18 +1321,7 @@ final class AppState: ObservableObject {
     }
 
     func loadProjects() {
-        let path = projectsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Back up BEFORE decoding so a corrupt file is preserved: a failed
-        // decode followed by the next save would otherwise overwrite it with [],
-        // permanently losing every project's repo path and worktree config.
-        let backupPath = (configDir as NSString).appendingPathComponent("projects.backup.json")
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard let decoded = try? JSONDecoder().decode([Project].self, from: data) else {
-            NSLog("Canopy: projects.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
+        guard let decoded = load(projectsFile)?.elements else { return }
 
         projects = decoded
         // Auto-assign colors to projects that predate the color system
@@ -1344,14 +1338,7 @@ final class AppState: ObservableObject {
     }
 
     private func saveProjects() {
-        guard let data = try? JSONEncoder().encode(projects) else { return }
-        // Atomic write so a crash mid-write can't corrupt the file (which would
-        // then decode to nothing and be lost on the next save).
-        do {
-            try data.write(to: URL(fileURLWithPath: projectsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", projectsFilePath, "\(error)")
-        }
+        save(LossyArray(projects), to: projectsFile)
     }
 
     // MARK: - Activity Data Pre-loading
@@ -1422,7 +1409,22 @@ struct SessionInfo: Identifiable, Codable {
 
     /// Per-session sandbox override chosen at creation time.
     /// nil = inherit the project/global setting.
-    var sandboxBackend: SandboxBackend?
+    var sandboxChoice: SandboxChoice?
+
+    var sandboxBackend: SandboxBackend? {
+        get { sandboxChoice?.backend }
+        set { sandboxChoice = newValue.map { SandboxChoice($0) } }
+    }
+
+    /// Set when the saved sandbox is not one this version can run.
+    var unknownSandbox: String? { sandboxChoice?.unknownName }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, workingDirectory, createdAt, projectId, branchName, worktreePath
+        case claudeSessionId
+        case sandboxChoice = "sandboxBackend"
+        case claudeFlags
+    }
 
     /// Per-session `claude` flags chosen at creation time, mirroring the
     /// sandbox override's session → project → global chain.
@@ -1452,7 +1454,7 @@ struct SessionInfo: Identifiable, Codable {
         self.worktreePath = worktreePath
         self.claudeSessionId = claudeSessionId
         self.claudeFlags = claudeFlags
-        self.sandboxBackend = sandboxBackend
+        self.sandboxChoice = sandboxBackend.map { SandboxChoice($0) }
         self.createdAt = createdAt
     }
 }

@@ -8,9 +8,7 @@ import Foundation
 /// Without this, a single malformed entry makes the whole `projects.json` /
 /// `prompts.json` decode to nothing, and the next save overwrites the file with
 /// `[]` — permanently losing every project's repository path and worktree
-/// config, or the entire prompt library. `loadSessions` already backs up before
-/// decoding; `loadProjects` backed up only *after* a successful decode (so a
-/// corrupt file was never captured) and `loadPrompts` did not back up at all.
+/// config, or the entire prompt library.
 @Suite("Config Corruption Backup")
 @MainActor
 struct ConfigCorruptionBackupTests {
@@ -19,6 +17,12 @@ struct ConfigCorruptionBackupTests {
         let dir = NSTemporaryDirectory() + "canopy-corrupt-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    private func damagedCopy(of name: String, in dir: String) throws -> String {
+        let copies = try FileManager.default.contentsOfDirectory(atPath: dir + "/v2")
+            .filter { $0.hasPrefix(name + ".damaged-") }
+        return try String(contentsOfFile: dir + "/v2/" + #require(copies.first), encoding: .utf8)
     }
 
     @Test func corruptProjectsFileIsBackedUpNotLost() throws {
@@ -34,12 +38,8 @@ struct ConfigCorruptionBackupTests {
         // Decode failed → no projects loaded …
         #expect(state.projects.isEmpty)
         // … but the corrupt file was preserved for recovery, not abandoned.
-        let backupPath = (dir as NSString).appendingPathComponent("projects.backup.json")
-        let backup = try #require(
-            FileManager.default.contents(atPath: backupPath),
-            "corrupt projects.json was not backed up before being discarded"
-        )
-        #expect(String(data: backup, encoding: .utf8) == corrupt)
+        #expect(try damagedCopy(of: "projects", in: dir) == corrupt)
+        #expect(try String(contentsOfFile: projectsPath, encoding: .utf8) == corrupt)
     }
 
     @Test func corruptPromptsFileIsBackedUpNotLost() throws {
@@ -53,12 +53,8 @@ struct ConfigCorruptionBackupTests {
         state.loadPrompts()
 
         #expect(state.prompts.isEmpty)
-        let backupPath = (dir as NSString).appendingPathComponent("prompts.backup.json")
-        let backup = try #require(
-            FileManager.default.contents(atPath: backupPath),
-            "corrupt prompts.json was not backed up before being discarded"
-        )
-        #expect(String(data: backup, encoding: .utf8) == corrupt)
+        #expect(try damagedCopy(of: "prompts", in: dir) == corrupt)
+        #expect(try String(contentsOfFile: promptsPath, encoding: .utf8) == corrupt)
     }
 
     @Test func validProjectsStillLoadAfterBackupChange() throws {
