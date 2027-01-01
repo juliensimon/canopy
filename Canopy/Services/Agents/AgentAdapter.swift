@@ -33,6 +33,16 @@ protocol AgentAdapter: Sendable {
     /// What was said, in order. Throws `UnreadableTranscript` when it is there
     /// but in a form this version does not know.
     func transcript(id: String, folder: String, in environment: AgentEnvironment) async throws -> [TranscriptMessage]
+    /// Everything with token counts in it, and only for the conversation `id`.
+    func usageFiles(in environment: AgentEnvironment) -> [String]
+    func usageFiles(id: String, folder: String, in environment: AgentEnvironment) -> [String]
+    /// Throws `UncountedUsage` when there are tokens that cannot be counted.
+    func usage(in file: String) throws -> [ConversationUsage]
+    /// What was added after `start`, an `end` from before.
+    func usage(in file: String, from start: Int) throws -> [ConversationUsage]
+    func usage(id: String, folder: String, in environment: AgentEnvironment) throws -> [ConversationUsage]
+    func usageKey(_ file: String) -> String
+    var savesTotals: Bool { get }
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
 }

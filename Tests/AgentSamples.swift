@@ -72,7 +72,7 @@ struct AgentSample {
 }
 
 /// A temporary home folder, removed afterwards.
-func withAgentHome<T>(_ body: (String) async throws -> T) async throws -> T {
+func withAgentHome<T>(isolation: isolated (any Actor)? = #isolation, _ body: (String) async throws -> T) async throws -> T {
     let home = NSTemporaryDirectory() + "canopy-agents-\(UUID().uuidString)"
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(atPath: home) }

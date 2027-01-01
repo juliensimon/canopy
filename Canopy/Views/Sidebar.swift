@@ -29,13 +29,12 @@ struct Sidebar: View {
                 emptyState
             } else {
                 List(selection: $appState.activeSessionId) {
-                    // Activity dashboard
-                    Button(action: { appState.selectActivity() }) {
+                    Button(action: { appState.selectUsage() }) {
                         HStack(spacing: 6) {
                             Image(systemName: "chart.bar.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color(red: 0.30, green: 0.75, blue: 0.32))
-                            Text("Activity")
+                            Text("Usage")
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .padding(.vertical, 4)
@@ -43,7 +42,7 @@ struct Sidebar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(appState.showActivity ? Color(red: 0.30, green: 0.75, blue: 0.32).opacity(0.15) : Color.clear)
+                                .fill(appState.showUsage ? Color(red: 0.30, green: 0.75, blue: 0.32).opacity(0.15) : Color.clear)
                         )
                     }
                     .buttonStyle(.plain)
@@ -69,7 +68,7 @@ struct Sidebar: View {
                 .onChange(of: appState.activeSessionId) { _, newValue in
                     if newValue != nil {
                         appState.selectedProjectId = nil
-                        appState.showActivity = false
+                        appState.showUsage = false
                     }
                 }
             }
@@ -88,11 +87,8 @@ struct Sidebar: View {
             EditProjectSheet(project: project, settings: appState.settings)
         }
         .sheet(item: $infoSession) { session in
-            SessionInfoSheet(
-                session: session,
-                openedAt: appState.terminalSessions[session.id]?.openedAt
-            )
-            .environmentObject(appState)
+            SessionInfoSheet(session: session)
+                .environmentObject(appState)
         }
         .sheet(item: $transcriptSession) { session in
             if let terminalSession = appState.terminalSessions[session.id] {
@@ -353,8 +349,7 @@ struct Sidebar: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            appState.activeSessionId = nil
-            appState.selectedProjectId = project.id
+            appState.selectProject(project.id)
         }
         .contextMenu { projectContextMenu(project) }
     }

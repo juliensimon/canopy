@@ -12,8 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent is waiting for, such as "Needs permission: approve Bash: npm test", and
   the notification says the same. A turn that ends in an error now turns the dot
   red instead of looking finished. Needs Claude Code 2.1.295 or later.
+- **Usage**, in place of Activity: the tokens of Claude Code, Codex, Vibe, Pi
+  and OpenCode, by agent and by model, for the last 7 days, the last 12 weeks or
+  all time. Counts are kept when an agent deletes an old conversation.
 
 ### Changed
+- Tokens are counted one way everywhere. Each request counts once, subagents
+  included, and what is re-read from the cache is shown apart. Claude Code
+  writes a request several times and Activity added those up, so its numbers
+  were too high. Session Info counts the whole conversation, for any agent.
 - Session status now comes from Claude Code through the terminal, the moment it
   changes. Canopy no longer runs `claude agents --json` every two seconds; it
   runs it once after a terminal goes quiet, to follow `/clear`.

@@ -21,6 +21,8 @@ struct ConversationTests {
         state.agentEnvironment = AgentEnvironment(home: dir)
         state.openFiles = { _ in [] }
         state.fetchClaudeAgents = { nil }
+        // A finished turn raises one, and macOS has no notifications in a test.
+        state.postSessionNotification = { _, _, _, _ in }
         defer { state.stopAllSessions() }
         try await body(state, dir)
     }

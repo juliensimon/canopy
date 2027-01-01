@@ -84,7 +84,7 @@ Every Canopy feature exists because I was tired of doing something manually. Eac
 | Re-run `npm install`, copy `.env`, symlink `node_modules` every time you make a worktree | Configure once per project. Canopy does it on every new worktree. |
 | Wonder which of your branches are merged and safe to delete | Project view lists every worktree with status and a one-click **Merge & Finish** |
 | `git checkout main && git pull && git merge feat/… && git worktree remove … && git branch -d …` | Right-click → **Merge & Finish** — two panels, one button |
-| Squint at `ls ~/.claude/projects/` trying to guess how many tokens you've burned this week | Open **Activity** — token counts, session history, 12-week heatmap |
+| Squint at `ls ~/.claude/projects/` trying to guess how many tokens you've burned this week | Open **Usage** — tokens by agent and model, sessions, 12-week heatmap |
 | Type out the same "write tests", "review security", "update docs" prompt for the tenth time | Save it once in the **Prompt Library** — one right-click to fire it at any session |
 | Scroll a flickering terminal trying to re-read what Claude said ten minutes ago | Right-click → **Show Transcript** — the conversation as clean markdown, live-updating |
 | Worry about what an autonomous agent might touch outside the repo | Pick a **sandbox** — per session, per project, or globally. Three of them, from Claude Code's own Bash sandbox to a full VM with only your worktree and its repo mounted |
@@ -150,22 +150,19 @@ Canopy *assigns* the ID rather than guessing it: a new session is launched with 
 
 ---
 
-### 📊 Activity dashboard — know where your tokens go
+### 📊 Usage — know where your tokens go
 
-![Activity dashboard](docs/screenshots/activity.png)
+![Usage](docs/screenshots/activity.png)
 
-Token usage is the one thing Claude Code doesn't surface well. Canopy fixes that.
+Every agent counts tokens its own way, and none shows you the whole. Canopy reads the files they keep on your Mac and counts them all the same way:
 
-The **Activity** view parses your `~/.claude/projects/` JSONL files and gives you a full picture of how you've been using Claude:
-
-- **All-time token totals** — input and output, across every session you've ever run
-- **Last 12 weeks** — same breakdown, so you can see recent trends
-- **Session count** — how many conversations you've had in the window
-- **Busiest day** — when were you deep in Claude?
-- **Model breakdown** — percentage split by model family (Opus, Fable, Sonnet, Haiku), derived from the model ID so a newly released family shows up as itself rather than in a catch-all
+- **Tokens used** — new input and output, in the last 7 days, the last 12 weeks or all time. Each request counts once, even when a conversation was forked
+- **Re-read from cache** — shown apart, because it says how long your conversations are, not how much was done
+- **Sessions and busiest day** — how many conversations, and when you were deepest in
+- **By agent and by model** — Claude Code, Codex, Vibe, Pi and OpenCode, subagents included
 - **Hour-by-hour heatmap** — 12 weeks of your actual working hours, visualized
 
-This is the view I use to answer "am I on track for my API budget this month" and "when am I most productive." No third-party tools, no scraping, no estimation — it's reading the same JSONL files Claude Code writes.
+This is the view I use to answer "am I on track for my API budget this month" and "when am I most productive." No third-party tools, no scraping, no estimation. Counts stay when an agent deletes an old conversation. Conversations inside Docker sandboxes are not counted, because they stay in the sandbox.
 
 ---
 
@@ -296,7 +293,7 @@ A prompt like `"Review {{branch}} for correctness and add tests"` becomes `"Revi
 | `Cmd+K` | Command palette |
 | `Cmd+F` | Find in terminal |
 | `Cmd+Shift+D` | Toggle split terminal |
-| `Cmd+Shift+A` | Activity dashboard |
+| `Cmd+Shift+A` | Usage |
 | `Cmd+Shift+S` | Cycle tab sort mode |
 | `Cmd+1`–`Cmd+9` | Jump to tab N |
 | `Cmd+Shift+C` | Copy transcript (in Show Transcript view) |
@@ -312,7 +309,7 @@ Canopy builds on two ideas that play well together:
 - **[Git worktrees](https://git-scm.com/docs/git-worktree)** let you check out multiple branches of the same repo simultaneously, each in its own directory, sharing one `.git` store. Creating one is cheap and fast.
 - **Claude Code sessions** are directory-scoped and resumable. Canopy assigns each tab its own session ID at launch (`--session-id`) and resumes that exact conversation afterwards (`--resume`), so conversations survive restarts and a tab can't be hijacked by an unrelated `claude` run in the same directory.
 
-Everything else — the tabs, the project view, the Activity dashboard, the palette, the split pane — is a native SwiftUI app wrapped around [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation. No Electron, no webviews, no bundled Node. It launches fast, idles quiet, and behaves like a Mac app.
+Everything else — the tabs, the project view, the Usage view, the palette, the split pane — is a native SwiftUI app wrapped around [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation. No Electron, no webviews, no bundled Node. It launches fast, idles quiet, and behaves like a Mac app.
 
 For a deeper walkthrough, read the **[User Guide](docs/guide.md)**.
 

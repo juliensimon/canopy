@@ -53,6 +53,10 @@ struct CommandPaletteItem: Identifiable {
             icon: "arrow.triangle.branch", action: { state.showNewWorktreeSheet = true }
         ))
         items.append(CommandPaletteItem(
+            kind: .action, title: "Usage", subtitle: "Tokens by agent and model",
+            icon: "chart.bar.fill", action: { state.selectUsage() }
+        ))
+        items.append(CommandPaletteItem(
             kind: .action, title: "Settings", subtitle: "App preferences",
             icon: "gear", action: { state.showSettings = true }
         ))

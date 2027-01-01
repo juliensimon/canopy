@@ -49,8 +49,8 @@ final class AppState: ObservableObject {
     @Published var showAddProjectSheet = false
     @Published var showSettings = false
     @Published var showCommandPalette = false
-    /// Whether the Activity dashboard is currently shown.
-    @Published var showActivity = false
+    /// Whether the Usage view is shown.
+    @Published var showUsage = false
     @Published var showTerminalSearch = false
     @Published var terminalSearchQuery: String = ""
     @Published var showCloseConfirmation = false
@@ -63,9 +63,8 @@ final class AppState: ObservableObject {
     @Published var worktreeSetupInProgress = false
     @Published var worktreeSetupStatus: String?
 
-    /// Pre-loaded activity data, populated at startup so the dashboard opens instantly.
-    @Published var cachedActivityResult: ActivityDataService.ActivityResult?
-    @Published var activityIndexing = false
+    let usage: UsageService
+    private var usageUpdatedAt: Date?
 
     /// Result of the most recent update check.
     @Published var updateStatus: UpdateStatus = .unknown
@@ -121,6 +120,7 @@ final class AppState: ObservableObject {
     init(configDir: String? = nil) {
         let resolvedConfigDir = configDir ?? Self.defaultConfigDir
         self.configDir = resolvedConfigDir
+        usage = UsageService(cachePath: (resolvedConfigDir as NSString).appendingPathComponent("v2/usage-cache.json"))
         self.settings = CanopySettings()
         if let saved = load(settingsFile) { settings = saved }
         installKeyboardShortcutObservers()
@@ -138,7 +138,7 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated { self?.showTerminalSearch = true }
         }
         NotificationCenter.default.addObserver(forName: .canopyShowActivity, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.selectActivity() }
+            MainActor.assumeIsolated { self?.selectUsage() }
         }
         NotificationCenter.default.addObserver(forName: .canopyToggleSplitTerminal, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -206,19 +206,19 @@ final class AppState: ObservableObject {
         guard sessions.contains(where: { $0.id == id }) else { return }
         activeSessionId = id
         selectedProjectId = nil
-        showActivity = false
+        showUsage = false
     }
 
     func selectProject(_ id: UUID) {
         activeSessionId = nil
         selectedProjectId = id
-        showActivity = false
+        showUsage = false
     }
 
-    func selectActivity() {
+    func selectUsage() {
         activeSessionId = nil
         selectedProjectId = nil
-        showActivity = true
+        showUsage = true
     }
 
     // MARK: - Session Management
@@ -1191,18 +1191,13 @@ final class AppState: ObservableObject {
         save(LossyArray(projects), to: projectsFile)
     }
 
-    // MARK: - Activity Data Pre-loading
+    // MARK: - Usage
 
-    /// Indexes all Claude Code JSONL files in the background at startup.
-    func preloadActivityData() {
-        activityIndexing = true
-        Task.detached(priority: .utility) {
-            let result = ActivityDataService.loadData()
-            await MainActor.run {
-                self.cachedActivityResult = result
-                self.activityIndexing = false
-            }
-        }
+    /// Counts what has changed since the last time, unless that is recent.
+    func refreshUsage(ifOlderThan age: TimeInterval = 120) async {
+        if let usageUpdatedAt, Date().timeIntervalSince(usageUpdatedAt) < age { return }
+        await usage.refresh(in: await loadAgentEnvironment())
+        usageUpdatedAt = Date()
     }
 }
 

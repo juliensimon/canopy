@@ -3,10 +3,10 @@ import SwiftUI
 /// Sheet showing detailed info about a session.
 struct SessionInfoSheet: View {
     let session: SessionInfo
-    let openedAt: Date?
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) var dismiss
-    @State private var usage: TokenUsage?
+    @State private var usage: (count: TokenCount, models: [String])?
+    @State private var usageFailed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -37,10 +37,15 @@ struct SessionInfoSheet: View {
                 }
                 if let usage {
                     Divider()
-                    infoRow("Tokens (this session)", "In: \(usage.formattedInput)  Out: \(usage.formattedOutput)")
+                    // As in the Usage view, for the whole conversation.
+                    infoRow("Tokens used", "\((usage.count.input + usage.count.cacheWrite).formatted()) in, \(usage.count.output.formatted()) out")
+                    infoRow("Re-read from cache", usage.count.cacheRead.formatted())
                     if !usage.models.isEmpty {
-                        infoRow("Model\(usage.models.count > 1 ? "s" : "")", usage.models.sorted().joined(separator: ", "))
+                        infoRow("Model\(usage.models.count > 1 ? "s" : "")", usage.models.joined(separator: ", "))
                     }
+                } else if usageFailed {
+                    Divider()
+                    infoRow("Tokens used", "Could not be read")
                 }
             }
 
@@ -57,9 +62,12 @@ struct SessionInfoSheet: View {
         .frame(minHeight: 260)
         .textSelection(.enabled)
         .task {
+            guard let id = session.agentSessionId else { return }
+            let environment = await appState.loadAgentEnvironment()
             usage = await Task.detached {
-                SessionCostService.loadUsage(for: session.workingDirectory, sessionId: session.agentSessionId, since: openedAt)
+                try? UsageService.conversation(kind: session.agent, id: id, folder: session.workingDirectory, in: environment)
             }.value
+            usageFailed = usage == nil
         }
     }
 

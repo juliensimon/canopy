@@ -3,16 +3,21 @@ import Foundation
 /// Files with one JSON value per line, which four of the five agents write.
 /// They can be over 100 MB, grow while they are read, and end mid-character.
 enum JSONLines {
-    /// Calls `body` with each line, reading a part of the file at a time. The
-    /// bytes are only valid during the call.
-    static func forEach(in path: String, _ body: (UnsafeRawBufferPointer) throws -> Void) throws {
+    /// Calls `body` with each line from `start` on, reading a part of the file at
+    /// a time. The bytes are only valid during the call. Returns where the last
+    /// line that was complete ended.
+    @discardableResult
+    static func forEach(in path: String, from start: Int = 0, _ body: (UnsafeRawBufferPointer) throws -> Void) throws -> Int {
         let file = open(path, O_RDONLY | O_CLOEXEC)
         guard file >= 0 else { throw CocoaError(.fileReadUnknown) }
         defer { close(file) }
+        guard lseek(file, off_t(start), SEEK_SET) == start else { throw CocoaError(.fileReadUnknown) }
 
+        var end = start
         var started: [UInt8] = []
         var part = [UInt8](repeating: 0, count: 1 << 20)
         while case let count = read(file, &part, part.count), count > 0 {
+            end += count
             // Foundation's JSON objects would otherwise pile up until the end.
             try autoreleasepool {
                 try part.withUnsafeBytes { bytes in
@@ -32,6 +37,7 @@ enum JSONLines {
             }
         }
         if !started.isEmpty { try started.withUnsafeBytes(body) }
+        return end - started.count
     }
 
     private static func newline(in bytes: Slice<UnsafeRawBufferPointer>) -> Int? {

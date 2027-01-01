@@ -12,8 +12,8 @@ import Foundation
 /// It does so per UTF-16 unit, so an emoji becomes two dashes, and cuts names
 /// over 200 characters, adding a hash.
 ///
-/// This is the single source of truth for the encoding — `SessionCostService`
-/// and `ClaudeTranscriptLoader` route through here. If Claude Code ever
+/// This is the single source of truth for the encoding: everything that looks
+/// for Claude's files goes through here. If Claude Code ever
 /// changes the encoding, fix it once.
 enum ClaudeSessionFinder {
 
@@ -46,7 +46,7 @@ enum ClaudeSessionFinder {
     }
 
     // ISO8601DateFormatter is thread-safe for parsing, so a shared instance is
-    // fine across the off-main parsing in ActivityDataService and SessionCostService.
+    // fine across the parsing that happens off the main thread.
     private nonisolated(unsafe) static let iso8601: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

@@ -58,7 +58,8 @@ struct CanopyApp: App {
                     appState.loadProjects()
                     appState.loadSessions()
                     appState.loadPrompts()
-                    appState.preloadActivityData()
+                    // The first time, this reads every conversation there is.
+                    Task(priority: .utility) { await appState.refreshUsage() }
                     await appState.checkForUpdatesIfNeeded()
                 }
                 .sheet(isPresented: $appState.showSettings) {
@@ -171,8 +172,8 @@ struct CanopyApp: App {
 
                 Divider()
 
-                Button("Activity Dashboard") {
-                    appState.selectActivity()
+                Button("Usage") {
+                    appState.selectUsage()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
 

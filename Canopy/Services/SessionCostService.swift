@@ -1,17 +1,5 @@
 import Foundation
 
-/// Token usage totals from a Claude session.
-struct TokenUsage {
-    var inputTokens: Int = 0
-    var outputTokens: Int = 0
-    var models: Set<String> = []
-
-    var totalTokens: Int { inputTokens + outputTokens }
-
-    var formattedInput: String { inputTokens.formatted() }
-    var formattedOutput: String { outputTokens.formatted() }
-}
-
 /// The Claude run's state as of its most recent turn: which model, at what
 /// reasoning effort, and how much context that turn had to read.
 struct SessionContext: Equatable {
@@ -20,58 +8,13 @@ struct SessionContext: Equatable {
     let contextTokens: Int
 }
 
-/// Parses Claude Code JSONL session files for token usage data.
+/// Reads how full a Claude conversation's context is. Tokens used are counted by
+/// `UsageService`.
 enum SessionCostService {
-
-    /// Parse token usage from JSONL content string, only counting entries after `since`.
-    static func parseTokenUsage(from jsonlContent: String, since: Date? = nil) -> TokenUsage {
-        var usage = TokenUsage()
-        for line in jsonlContent.split(separator: "\n") {
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  obj["type"] as? String == "assistant",
-                  let message = obj["message"] as? [String: Any],
-                  let usageDict = message["usage"] as? [String: Any] else {
-                continue
-            }
-            // Skip synthetic harness entries (not real token spend), matching
-            // ActivityDataService.
-            if message["model"] as? String == "<synthetic>" { continue }
-            // With a cutoff, only count entries we can confirm are in-window: a
-            // missing/unparseable timestamp can't be placed in time, so skip it
-            // rather than over-report recent usage.
-            if let since {
-                guard let timestamp = obj["timestamp"] as? String,
-                      let entryDate = ClaudeSessionFinder.parseTimestamp(timestamp),
-                      entryDate >= since else {
-                    continue
-                }
-            }
-            usage.inputTokens += usageDict["input_tokens"] as? Int ?? 0
-            usage.inputTokens += usageDict["cache_creation_input_tokens"] as? Int ?? 0
-            usage.inputTokens += usageDict["cache_read_input_tokens"] as? Int ?? 0
-            usage.outputTokens += usageDict["output_tokens"] as? Int ?? 0
-            if let model = message["model"] as? String {
-                usage.models.insert(model)
-            }
-        }
-        return usage
-    }
-
-    /// Load token usage for a specific Claude session, only counting entries after `since`.
-    static func loadUsage(for workingDirectory: String, sessionId: String?, since: Date? = nil) -> TokenUsage {
-        guard let sessionId, !sessionId.isEmpty else { return TokenUsage() }
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: workingDirectory)
-        let path = (projectDir as NSString).appendingPathComponent("\(sessionId).jsonl")
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
-            return TokenUsage()
-        }
-        return parseTokenUsage(from: content, since: since)
-    }
 
     /// Compact-JSON marker for the assistant-entry fast path. Claude Code
     /// writes JSONL without spaces after the colon, which is what makes this
-    /// substring reliable; ActivityDataService relies on the same shape.
+    /// substring reliable.
     private static let assistantMarker = Data("\"type\":\"assistant\"".utf8)
 
     /// One line -> a context reading, or nil if this line is not a real turn.
@@ -92,7 +35,7 @@ enum SessionCostService {
               let usageDict = message["usage"] as? [String: Any] else {
             return nil
         }
-        // Skip synthetic harness entries, matching parseTokenUsage. They
+        // Skip synthetic harness entries, as the token counts do. They
         // trail real turns, so letting one win reports the wrong turn.
         let model = message["model"] as? String
         if model == "<synthetic>" { return nil }
@@ -107,9 +50,8 @@ enum SessionCostService {
     }
 
     /// Context as of the LAST assistant entry -- deliberately not a sum.
-    /// `parseTokenUsage` above accumulates `cache_read_input_tokens` over every
-    /// turn, which is the right number for spend and several times too large
-    /// for context: the same window is re-read each turn and counted again.
+    /// Adding up `cache_read_input_tokens` over every turn is several times too
+    /// large for context: the same window is re-read each turn and counted again.
     /// Same fields, different reduction.
     ///
     /// `effort` is TOP-LEVEL on assistant entries, a sibling of `type` -- not

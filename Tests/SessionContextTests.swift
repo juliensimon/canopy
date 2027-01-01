@@ -3,7 +3,7 @@ import Foundation
 @testable import Canopy
 
 /// Live context size is a *different reduction* over the same JSONL fields that
-/// `SessionCostService.parseTokenUsage` already reads. Cost sums every turn's
+/// `UsageService` counts. Usage sums every turn's
 /// `cache_read_input_tokens`; context is only the newest turn's. Conflating the
 /// two reports a number several times too large, so these tests pin the
 /// distinction rather than merely checking that some integer comes back.
@@ -30,8 +30,8 @@ struct SessionContextParsingTests {
 
     // MARK: - The last turn, not the sum
 
-    /// The whole reason this function exists next to `parseTokenUsage`. If
-    /// someone routes context through the cost parser, this fails: 100 is the
+    /// The whole reason this function exists next to the token counts. If
+    /// someone routes context through those, this fails: 100 is the
     /// newest turn, 160 is the running total, and only one of them is context.
     @Test func reportsTheNewestTurnNotTheRunningTotal() {
         let jsonl = [

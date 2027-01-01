@@ -33,8 +33,8 @@ struct MainWindow: View {
                             )
                                 .id(activeSession.id)
                                 .transition(.opacity)
-                        } else if appState.showActivity {
-                            ActivityView()
+                        } else if appState.showUsage {
+                            UsageView()
                         } else if let projectId = appState.selectedProjectId,
                                   let project = appState.projects.first(where: { $0.id == projectId }) {
                             ProjectDetailView(project: project)
