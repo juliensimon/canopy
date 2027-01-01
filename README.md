@@ -178,7 +178,7 @@ Codex has to be from September 2026 or later. Transcripts, token counts and resu
 
 ### 📊 Usage — know where your tokens go
 
-![Usage](docs/screenshots/activity.png)
+![Usage, with made-up numbers](docs/screenshots/usage.png)
 
 Every agent counts tokens its own way, and none shows you the whole. Canopy reads the files they keep on your Mac and counts them all the same way:
 
