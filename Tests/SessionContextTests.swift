@@ -385,12 +385,12 @@ struct SessionContextAppStateTests {
     /// Seeds a transcript where Claude Code would write one, for a working
     /// directory that exists nowhere else.
     private func makeWorkingDirWithTranscript(
-        agentSessionId: String, lines: [String]
+        agentSessionId: String, lines: [String], home: AgentEnvironment
     ) throws -> String {
         let workingDirectory = NSTemporaryDirectory() + "canopy-ctx-wd-\(UUID().uuidString)"
         try fm.createDirectory(atPath: workingDirectory, withIntermediateDirectories: true)
         let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: agentSessionId
+            workingDirectory: workingDirectory, sessionId: agentSessionId, claudeFolder: home.folder(.claude)
         )
         try fm.createDirectory(
             atPath: (transcript as NSString).deletingLastPathComponent,
@@ -400,30 +400,24 @@ struct SessionContextAppStateTests {
         return workingDirectory
     }
 
-    private func cleanUp(workingDirectory: String, agentSessionId: String) {
-        let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: agentSessionId
-        )
-        try? fm.removeItem(atPath: (transcript as NSString).deletingLastPathComponent)
-        try? fm.removeItem(atPath: workingDirectory)
-    }
-
     private let assistantLine = """
     {"type":"assistant","effort":"xhigh","message":{"role":"assistant","model":"claude-opus-5","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":700,"output_tokens":9}}}
     """
 
     @Test func activeSessionTranscriptPopulatesContext() async throws {
         let agentSessionId = UUID().uuidString
-        let workingDirectory = try makeWorkingDirWithTranscript(
-            agentSessionId: agentSessionId, lines: [assistantLine]
-        )
         let configDir = tempConfigDir()
+        let home = AgentEnvironment(home: configDir)
+        let workingDirectory = try makeWorkingDirWithTranscript(
+            agentSessionId: agentSessionId, lines: [assistantLine], home: home
+        )
         defer {
-            cleanUp(workingDirectory: workingDirectory, agentSessionId: agentSessionId)
+            try? fm.removeItem(atPath: workingDirectory)
             try? fm.removeItem(atPath: configDir)
         }
 
         let state = AppState(configDir: configDir)
+        state.agentEnvironment = home
         state.createSession(name: "ctx", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
         state.assignConversationId(agentSessionId, to: state.sessions[0].id)

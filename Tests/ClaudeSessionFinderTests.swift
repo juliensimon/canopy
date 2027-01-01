@@ -11,13 +11,15 @@ struct ClaudeSessionFinderTests {
     private func withFakeClaudeDir(
         directory: String,
         files: [(name: String, age: TimeInterval)],
-        body: () throws -> Void
+        body: (_ claudeFolder: String) throws -> Void
     ) throws {
         let fm = FileManager.default
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: directory)
+        // Not the real one: a test that is stopped leaves its files behind.
+        let claudeFolder = NSTemporaryDirectory() + "canopy-finder-claude-\(UUID().uuidString)"
+        let projectDir = ClaudeSessionFinder.projectDirectory(for: directory, claudeFolder: claudeFolder)
 
         try fm.createDirectory(atPath: projectDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(atPath: projectDir) }
+        defer { try? fm.removeItem(atPath: claudeFolder) }
 
         let now = Date()
         for file in files {
@@ -27,7 +29,7 @@ struct ClaudeSessionFinderTests {
             try fm.setAttributes([.modificationDate: modDate], ofItemAtPath: path)
         }
 
-        try body()
+        try body(claudeFolder)
     }
 
     // MARK: - Encoding contract with Claude Code
@@ -91,7 +93,7 @@ struct ClaudeSessionFinderTests {
             (name: "\(oldId).jsonl", age: 3600), // 1 hour old
             (name: "\(newId).jsonl", age: 0),     // just now
         ]) {
-            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir)
+            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir, claudeFolder: $0)
             #expect(result == newId)
         }
     }
@@ -108,7 +110,7 @@ struct ClaudeSessionFinderTests {
             (name: "not-a-session.txt", age: 0),
             (name: "\(validId).jsonl", age: 60),
         ]) {
-            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir)
+            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir, claudeFolder: $0)
             #expect(result == validId)
         }
     }
@@ -122,7 +124,7 @@ struct ClaudeSessionFinderTests {
         try withFakeClaudeDir(directory: testDir, files: [
             (name: "not-a-uuid.jsonl", age: 0),
         ]) {
-            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir)
+            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir, claudeFolder: $0)
             #expect(result == nil)
         }
     }
@@ -134,7 +136,7 @@ struct ClaudeSessionFinderTests {
         defer { try? fm.removeItem(atPath: testDir) }
 
         try withFakeClaudeDir(directory: testDir, files: []) {
-            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir)
+            let result = ClaudeSessionFinder.findLatestSessionId(for: testDir, claudeFolder: $0)
             #expect(result == nil)
         }
     }

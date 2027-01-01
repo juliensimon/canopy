@@ -250,6 +250,7 @@ struct AppStatePersistenceTests {
             (name: "\(strangerId).jsonl", age: 0),
         ]) {
             let state2 = AppState(configDir: tmpDir)
+            state2.agentEnvironment = $0
             state2.loadSessions()
             #expect(state2.sessions.first?.agentSessionId == ownedId)
         }
@@ -277,6 +278,7 @@ struct AppStatePersistenceTests {
             (name: "\(discoverableId).jsonl", age: 0),
         ]) {
             let state2 = AppState(configDir: tmpDir)
+            state2.agentEnvironment = $0
             state2.loadSessions()
             #expect(state2.sessions.first?.agentSessionId == discoverableId)
         }
@@ -289,12 +291,14 @@ struct AppStatePersistenceTests {
     private func withFakeClaudeDir(
         directory: String,
         files: [(name: String, age: TimeInterval)],
-        body: () throws -> Void
+        body: (_ home: AgentEnvironment) throws -> Void
     ) throws {
         let fm = FileManager.default
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: directory)
+        // Not the real one: a test that is stopped leaves its files behind.
+        let home = AgentEnvironment(home: NSTemporaryDirectory() + "canopy-test-home-\(UUID().uuidString)")
+        let projectDir = ClaudeSessionFinder.projectDirectory(for: directory, claudeFolder: home.folder(.claude))
         try fm.createDirectory(atPath: projectDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(atPath: projectDir) }
+        defer { try? fm.removeItem(atPath: home.home) }
 
         let now = Date()
         for file in files {
@@ -303,7 +307,7 @@ struct AppStatePersistenceTests {
             try fm.setAttributes([.modificationDate: now.addingTimeInterval(-file.age)],
                                  ofItemAtPath: path)
         }
-        try body()
+        try body(home)
     }
 
     @discardableResult

@@ -28,8 +28,13 @@ struct ClaudeLaunchCommandTests {
         let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
         state.settings.sandboxBackend = .off
         state.settings.claudeFlags = ""
+        state.agentEnvironment = home
         return state
     }
+
+    /// Not the real one: a test that is stopped leaves its files behind.
+    private let home = AgentEnvironment(
+        home: NSTemporaryDirectory() + "canopy-test-home-\(UUID().uuidString)", isComplete: false)
 
     // MARK: - Flag selection
 
@@ -50,8 +55,8 @@ struct ClaudeLaunchCommandTests {
         let state = makeState()
         let workDir = "/tmp/canopy-known-\(UUID().uuidString)"
         let known = UUID().uuidString
-        let projectDir = makeTranscript(workDir: workDir, sessionId: known)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: known)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
         let session = SessionInfo(name: "s", workingDirectory: workDir, agentSessionId: known)
         state.sessions = [session]
@@ -77,8 +82,8 @@ struct ClaudeLaunchCommandTests {
         state.assignConversationId(assigned, to: session.id)
 
         // claude now owns that id and has written its transcript.
-        let projectDir = makeTranscript(workDir: workDir, sessionId: assigned)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: assigned)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
         let reloaded = state.sessions[0]
         let second = state.claudeLaunchCommand(for: reloaded)
@@ -88,16 +93,13 @@ struct ClaudeLaunchCommandTests {
     }
 
     /// Simulates claude having created the transcript for `sessionId`.
-    /// Returns the project directory so callers can clean it up.
-    @discardableResult
-    private func makeTranscript(workDir: String, sessionId: String) -> String {
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: workDir)
+    private func makeTranscript(workDir: String, sessionId: String) {
+        let projectDir = ClaudeSessionFinder.projectDirectory(for: workDir, claudeFolder: home.folder(.claude))
         try? FileManager.default.createDirectory(atPath: projectDir, withIntermediateDirectories: true)
         FileManager.default.createFile(
             atPath: (projectDir as NSString).appendingPathComponent("\(sessionId).jsonl"),
             contents: Data("{}".utf8)
         )
-        return projectDir
     }
 
     /// sbx session files live inside the microVM, which is why
@@ -188,8 +190,8 @@ struct ClaudeLaunchCommandTests {
         defer { try? FileManager.default.removeItem(atPath: workDir) }
 
         let known = UUID().uuidString
-        let projectDir = makeTranscript(workDir: workDir, sessionId: known)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: known)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
         let session = SessionInfo(
             name: "s", workingDirectory: workDir, agentSessionId: known
