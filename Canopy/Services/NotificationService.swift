@@ -16,30 +16,16 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         _ = try? await center.requestAuthorization(options: [.alert, .sound])
     }
 
-    func postSessionFinished(title: String, subtitle: String, sessionId: UUID) {
-        let content = Self.makeContent(title: title, subtitle: subtitle, sessionId: sessionId)
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+    func postSession(title: String, subtitle: String, sessionId: UUID, body: String) {
+        let content = Self.makeContent(title: title, subtitle: subtitle, sessionId: sessionId, body: body)
+        center.add(Self.makeRequest(content, sessionId: sessionId), withCompletionHandler: nil)
     }
 
-    /// A blocked session is not a finished one, and saying "Session finished"
-    /// for a permission prompt is actively misleading -- the agent is stalled
-    /// and will stay stalled until someone answers.
-    func postSessionNeedsInput(title: String, subtitle: String, sessionId: UUID) {
-        let content = Self.makeContent(
-            title: title, subtitle: subtitle, sessionId: sessionId,
-            body: Self.needsInputBody
-        )
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+    /// One identifier per session, so a newer notification replaces the last.
+    nonisolated static func makeRequest(
+        _ content: UNNotificationContent, sessionId: UUID
+    ) -> UNNotificationRequest {
+        UNNotificationRequest(identifier: "canopy.session.\(sessionId.uuidString)", content: content, trigger: nil)
     }
 
     func postUpdateAvailable(version: String) {
@@ -56,7 +42,6 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated static let finishedBody = "Session finished"
-    nonisolated static let needsInputBody = "Waiting for your input"
 
     nonisolated static func makeContent(
         title: String,

@@ -502,6 +502,7 @@ struct LiveSessionRow: View {
         SidebarSessionRow(
             session: session,
             activity: terminalSession.activity,
+            activityHelp: terminalSession.activityDescription,
             projectColor: projectColor,
             diffStat: diffStat,
             commitsAhead: commitsAhead,
@@ -516,6 +517,7 @@ struct LiveSessionRow: View {
 struct SidebarSessionRow: View {
     let session: SessionInfo
     var activity: SessionActivity = .idle
+    var activityHelp: String?
     var projectColor: Color = .gray
     var diffStat: GitDiffStat?
     var commitsAhead: Int?
@@ -524,7 +526,7 @@ struct SidebarSessionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ActivityDot(activity: activity, projectColor: projectColor)
+            ActivityDot(activity: activity, projectColor: projectColor, help: activityHelp)
                 .frame(width: 10)
 
             VStack(alignment: .leading, spacing: 2) {

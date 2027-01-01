@@ -13,7 +13,11 @@ packages:
     # different SwiftTerm on every machine -- 1.13.0 locally via Xcode, 1.15.0
     # via SPM, 1.20.0 in CI -- so the shipped binary embedded a terminal
     # emulator no test had ever run against. Bump this deliberately.
-    exactVersion: "1.20.0"
+    #
+    # 1.21.0 is the security backport (GHSA-45h2, 5f3c, ggcc, 4fp8). It branched
+    # before 1.20.0, so it lacks DECSET 1007 alternate scroll, the triple-click
+    # row fix and Metal renderer recovery.
+    exactVersion: "1.21.0"
 
 targets:
   Canopy:

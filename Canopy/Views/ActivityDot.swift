@@ -4,6 +4,8 @@ import SwiftUI
 struct ActivityDot: View {
     let activity: SessionActivity
     var projectColor: Color = .gray
+    /// Falls back to the plain name of the activity.
+    var help: String?
 
     @State private var isSpinning = false
     /// Separate from isSpinning: sharing one flag let a working → needsInput
@@ -49,6 +51,14 @@ struct ActivityDot: View {
                     .onDisappear { isPulsing = false }
             }
 
+            // Still, unlike the amber one: nothing is waiting on you, but the
+            // turn did not end well.
+            if activity == .failed {
+                Circle()
+                    .stroke(Color.red, lineWidth: 1.5)
+                    .frame(width: 12, height: 12)
+            }
+
             // Glow for justFinished
             if activity == .justFinished {
                 Circle()
@@ -57,7 +67,7 @@ struct ActivityDot: View {
                     .blur(radius: 4)
             }
 
-            // Center dot, checkmark, or raised hand
+            // Center dot, checkmark, raised hand, or exclamation mark
             if activity == .justFinished {
                 Image(systemName: "checkmark")
                     .font(.system(size: 6, weight: .bold))
@@ -66,6 +76,10 @@ struct ActivityDot: View {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 6, weight: .bold))
                     .foregroundStyle(.orange)
+            } else if activity == .failed {
+                Image(systemName: "exclamationmark")
+                    .font(.system(size: 6, weight: .bold))
+                    .foregroundStyle(.red)
             } else {
                 Circle()
                     .fill(centerColor)
@@ -74,14 +88,14 @@ struct ActivityDot: View {
             }
         }
         .frame(width: 14, height: 14)
-        .help(activity.label)
+        .help(help ?? activity.label)
     }
 
     private var ringBaseOpacity: Double {
         switch activity {
         case .idle: return 0.15
         case .working: return 0.3
-        case .needsInput: return 0.0
+        case .needsInput, .failed: return 0.0
         case .justFinished: return 0.0
         }
     }
@@ -91,6 +105,7 @@ struct ActivityDot: View {
         case .idle: return .gray
         case .working: return .green
         case .needsInput: return .orange
+        case .failed: return .red
         case .justFinished: return .blue
         }
     }
@@ -99,7 +114,7 @@ struct ActivityDot: View {
         switch activity {
         case .idle: return 0.4
         case .working: return 1.0
-        case .needsInput: return 1.0
+        case .needsInput, .failed: return 1.0
         case .justFinished: return 1.0
         }
     }

@@ -100,7 +100,7 @@ struct ClaudeLaunchCommandTests {
         return projectDir
     }
 
-    /// sbx session files live inside the ephemeral microVM, which is why
+    /// sbx session files live inside the microVM, which is why
     /// supportsResume is false. Assigning an id there buys nothing and risks
     /// an "already in use" abort if a future sbx persists state.
     @Test func dockerSbxGetsNeitherFlag() {

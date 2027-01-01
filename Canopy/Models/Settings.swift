@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// How Claude Code sessions are isolated from the host system.
@@ -57,19 +58,16 @@ enum SandboxBackend: String, Codable {
     /// `.claudeNative` qualifies: Seatbelt confines what Bash may touch, but
     /// the process is an ordinary host grandchild of Canopy's PTY shell.
     /// `.appleContainer` does not -- it writes its registry entry into the
-    /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid and
-    /// the peer socket is unreachable from the host. `.dockerSbx` shares
-    /// nothing of ~/.claude at all.
+    /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid.
+    /// `.dockerSbx` shares nothing of ~/.claude at all.
     var reportsToHostAgentRegistry: Bool { self == .off || self == .claudeNative }
 
     /// Whether the registry entry this backend writes can be trusted to say
-    /// *which conversation* a session is running, as opposed to how busy it is.
+    /// *which conversation* a session is running.
     ///
-    /// A wider set than `reportsToHostAgentRegistry`, because that gate covers
-    /// only half of what it was doing. `.appleContainer` bind-mounts
-    /// ~/.claude, so its entry and its transcript both land on the host --
-    /// which is precisely why Canopy can read its transcript at all. What
-    /// cannot be trusted there is status: the peer socket is unreachable.
+    /// A wider set than `reportsToHostAgentRegistry`. `.appleContainer`
+    /// bind-mounts ~/.claude, so its entry and its transcript both land on the
+    /// host -- which is precisely why Canopy can read its transcript at all.
     ///
     /// The guest-namespace pid is no obstacle to identity. Nothing here
     /// resolves a pid to a host process; it only compares one against a pid
@@ -78,19 +76,20 @@ enum SandboxBackend: String, Codable {
     /// works as an opaque equality token inside a container exactly as outside.
     ///
     /// `.dockerSbx` shares nothing of ~/.claude, so nothing about it can be
-    /// believed -- not status, and not identity either.
+    /// believed.
     var reportsHostRegistryIdentity: Bool {
         reportsToHostAgentRegistry || self == .appleContainer
     }
 
-    /// Whether `--resume` works for this backend. Session JSONLs must
-    /// persist on the host: sbx microVMs are ephemeral, while the Apple
-    /// container backend bind-mounts ~/.claude from the host.
+    /// Whether Canopy resumes conversations on this backend. It looks for the
+    /// transcript on the host: the Apple container backend bind-mounts
+    /// ~/.claude from there, while sbx keeps it inside the microVM.
     var supportsResume: Bool { self != .dockerSbx }
 
     /// Builds the full command sent to the terminal for this backend.
     ///
-    /// - `.dockerSbx`: `sbx run [sbx-flags] claude -- [claude-flags]`.
+    /// - `.dockerSbx`: `sbx create` once per folder, then
+    ///   `sbx run --name <name> claude -- [claude-flags]`.
     ///   The `--` is always included so flags appended later (like `--resume`)
     ///   are passed to claude, not to sbx.
     /// - `.appleContainer`: host-side guards, then
@@ -120,7 +119,7 @@ enum SandboxBackend: String, Codable {
     /// `disableAltScreen`: containers don't inherit the host PTY environment,
     /// so the alternate-screen opt-out (see `CanopySettings.disableAltScreen`)
     /// must be injected as a `--env` flag here.
-    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool) -> String {
+    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool, vmName: String? = nil) -> String {
         var parts: [String]
         let flags = claudeFlags.trimmingCharacters(in: .whitespaces)
         switch self {
@@ -142,12 +141,11 @@ enum SandboxBackend: String, Codable {
             // One shell token: the blob contains {, } and " and must not split.
             parts = ["claude", "--settings", Self.shellSingleQuoted(sandboxSettingsJSON)]
         case .dockerSbx:
-            parts = ["sbx run"]
             let sbx = sbxFlags.trimmingCharacters(in: .whitespaces)
-            if !sbx.isEmpty {
-                parts.append(sbx)
-            }
-            parts.append("claude")
+            var workspaces = extraMountPaths
+                .map { Self.realResolvedPath($0) }
+                .filter { !$0.isEmpty }
+                .map { Self.shellSingleQuoted($0) }
             // Extra workspaces are POSITIONAL arguments to `sbx run`
             // (`sbx run [AGENT] [PATH...]`), and naming any of them means
             // naming the cwd as "." too. Without this the worktree's `.git`
@@ -156,12 +154,22 @@ enum SandboxBackend: String, Codable {
             //
             // Writable, NOT ":ro": a worktree commit writes objects into the
             // main repo's .git, so a read-only mount would break committing.
-            let workspaces = extraMountPaths
-                .map { Self.realResolvedPath($0) }
-                .filter { !$0.isEmpty }
-            if !workspaces.isEmpty {
-                parts.append(".")
-                parts.append(contentsOf: workspaces.map { Self.shellSingleQuoted($0) })
+            //
+            // `sbx create` needs the "." even alone: without a path it makes
+            // a sandbox with no folder in it.
+            if !workspaces.isEmpty || vmName != nil { workspaces.insert(".", at: 0) }
+            let launch = ([sbx, "claude"] + workspaces).filter { !$0.isEmpty }.joined(separator: " ")
+            if let vmName, sbx.split(separator: " ").contains("--rm") {
+                // `--rm` belongs to `run` alone. Canopy stopping the sandbox
+                // does not remove it, so the next launch does.
+                parts = ["sbx rm --force \(vmName) 2>/dev/null; sbx run --name \(vmName) \(launch)"]
+            } else if let vmName {
+                // Made once, then attached to. sbx refuses to start an
+                // existing sandbox with the folders or `--memory` it was made
+                // with (0.57), which left every later launch without Claude.
+                parts = ["{ sbx ls -q 2>/dev/null | grep -qxF \(vmName) || sbx create --name \(vmName) \(launch); } && sbx run --name \(vmName) claude"]
+            } else {
+                parts = ["sbx run \(launch)"]
             }
             // Everything after this reaches claude, not sbx.
             parts.append("--")
@@ -169,6 +177,9 @@ enum SandboxBackend: String, Codable {
             var run = #"mkdir -p "$HOME/.claude"; [ -f "$HOME/.claude.json" ] || printf '{}' > "$HOME/.claude.json"; [ -f "$HOME/.gitconfig" ] || touch "$HOME/.gitconfig"; container run -it --rm --env TERM=xterm-256color --env COLORTERM=truecolor --env LANG=C.UTF-8 --env LC_ALL=C.UTF-8 --env DISABLE_AUTOUPDATER=1"#
             if disableAltScreen {
                 run += " --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
+            }
+            if let vmName {
+                run += " --name \(vmName)"
             }
             run += #" --volume "$PWD":"$PWD""#
             for path in extraMountPaths {
@@ -210,6 +221,24 @@ enum SandboxBackend: String, Codable {
         return parts.joined(separator: " ")
     }
 
+    /// What the Docker sandbox for a folder is called. It comes from the folder
+    /// alone, so that a later launch finds the same one. sbx's own choice,
+    /// `claude-<last part of the path>`, is the same for two projects with a
+    /// worktree of one name, and the second then cannot start.
+    static func dockerSandboxName(for folder: String) -> String {
+        let path = realResolvedPath(folder)
+        let words = (path as NSString).lastPathComponent.lowercased()
+            .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
+        let label = words.joined(separator: "-").prefix(40).split(separator: "-").joined(separator: "-")
+        let hash = SHA256.hash(data: Data(path.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return ["canopy", label, hash].filter { !$0.isEmpty }.joined(separator: "-")
+    }
+
+    /// What a session's container is called, so that Canopy can stop it.
+    static func containerName(for sessionId: UUID) -> String {
+        "canopy-\(sessionId.uuidString.lowercased())"
+    }
+
     /// Whether a sandboxed container session may run in this directory.
     /// Mounting $HOME (or an ancestor of it) overlaps the ~/.claude state
     /// mounts: observed to silently drop the workdir mount -- claude sees an
@@ -236,6 +265,17 @@ enum SandboxBackend: String, Codable {
     /// the rest as shell tokens).
     static func shellSingleQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+}
+
+/// A virtual machine that one tab's agent runs in. It outlives the command that
+/// started it, so Canopy has to stop it by name.
+struct SessionVM: Equatable, Sendable {
+    let backend: SandboxBackend
+    let name: String
+
+    var stopCommand: String {
+        backend == .dockerSbx ? "sbx stop \(name)" : "container stop \(name)"
     }
 }
 

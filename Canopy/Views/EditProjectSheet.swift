@@ -285,7 +285,7 @@ enum SandboxBackendUI {
         case .claudeNative:
             return "Sandboxes Bash only, via macOS Seatbelt — nothing to install. Writes are limited to an allowlist; reads are only deny-listed, so credentials remain readable. Session resume works."
         case .dockerSbx:
-            return "Runs Claude in a Docker microVM. Legacy: session resume does not work, because transcripts stay inside the VM."
+            return "Runs Claude in a Docker microVM, always without permission prompts. Legacy: Canopy does not resume the conversation, which stays inside the VM. Type /resume to pick it up."
         case .appleContainer:
             return "Runs Claude in a lightweight VM with only your worktree mounted. The strongest option: it confines the whole Claude process, not just the commands it shells out to. Requires macOS 26+ on Apple silicon and a built image."
         }

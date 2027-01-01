@@ -3,7 +3,7 @@ import Foundation
 /// One live `claude` process, as reported by `claude agents --json`.
 ///
 /// Only the fields Canopy actually uses are decoded -- the real payload also
-/// carries `kind` and `name` -- because decoding fields we don't read only
+/// carries `kind`, `name` and `status` -- because decoding fields we don't read only
 /// adds ways for a schema change to break the whole array.
 ///
 /// `pid` was long excluded on the grounds that a container session's pid is a
@@ -16,12 +16,11 @@ import Foundation
 /// that is what lets a tab tell its own claude re-keying itself under `/clear`
 /// from a different claude appearing in the same directory.
 ///
-/// `status` and `startedAt` are optional because they really are absent in
-/// practice: sdk-cli entries carry no `status` key at all.
+/// `startedAt` and `pid` are optional because they really are absent in
+/// practice: background entries carry no `pid`.
 struct ClaudeAgent: Decodable, Equatable, Sendable {
     let cwd: String
     let sessionId: String
-    let status: String?
     let startedAt: Double?
     /// The pid as the registry reports it: a host pid for host backends, a
     /// guest-namespace pid for a container. Absent on older CLIs.
@@ -67,19 +66,6 @@ enum ClaudeAgentsService {
         case ambiguous
     }
 
-    /// Status values the CLI can report, from its own union
-    /// (`["busy","shell","idle","waiting"]`).
-    private enum Status {
-        static let busy = "busy"
-        /// A Bash tool call is running. Still working, not idle.
-        static let shell = "shell"
-        /// Blocked on a dialog -- which includes permission prompts. This is
-        /// the signal the PTY cannot provide: a waiting prompt emits no bytes,
-        /// so the silence heuristic reads it as "finished".
-        static let waiting = "waiting"
-        static let idle = "idle"
-    }
-
     /// Decodes to nil rather than throwing, so one undecodable element
     /// cannot fail the whole array.
     private struct FailableAgent: Decodable {
@@ -96,8 +82,8 @@ enum ClaudeAgentsService {
     static func parse(_ data: Data) -> [ClaudeAgent]? {
         // Per element, not all-or-nothing: ONE entry of a shape Canopy does
         // not care about -- a future kind without `cwd`, say -- would
-        // otherwise return nil for the entire poll, and consecutive nils
-        // permanently disable reconciliation.
+        // otherwise return nil for the whole answer, and consecutive nils stop
+        // Canopy from asking again.
         //
         // A non-array still fails outright, because "old or missing CLI" must
         // stay distinguishable from "no claude running".
@@ -115,8 +101,7 @@ enum ClaudeAgentsService {
     ///   when it has one. Two claudes under a directory normally make the tab
     ///   give up, because picking the wrong one binds it to a stranger's
     ///   transcript -- but a tab that knows its own process is not guessing,
-    ///   and giving up costs it a `/clear` it would otherwise follow along
-    ///   with its live status. Only an exact match counts: if our process is
+    ///   and giving up costs it a `/clear` it would otherwise follow. Only an exact match counts: if our process is
     ///   not in the set, the result is still ambiguous.
     static func agent(
         forWorktree worktree: String,
@@ -143,44 +128,28 @@ enum ClaudeAgentsService {
         }
     }
 
-    /// Maps a reported status to an activity, or nil for "no opinion".
-    ///
-    /// Unknown and absent both map to nil deliberately. Treating them as
-    /// `.idle` would fire a false "finished" notification for every sdk-cli
-    /// entry and for every status value the CLI adds in future; nil leaves the
-    /// existing PTY heuristic in charge, which is the current behaviour and
-    /// therefore always a safe fallback.
-    static func activity(for status: String?) -> SessionActivity? {
-        switch status {
-        case Status.busy, Status.shell: return .working
-        case Status.waiting: return .needsInput
-        case Status.idle: return .idle
-        default: return nil
-        }
-    }
-
     /// Cached absolute path to `claude`, resolved through a login shell.
     /// `nonisolated(unsafe)` matches the shared-formatter precedent in
-    /// ClaudeSessionFinder: written once from the poll loop, read from it.
+    /// ClaudeSessionFinder: only one fetch runs at a time.
     private nonisolated(unsafe) static var cachedClaudePath: String?
     /// Cache the FAILURE too. Without this, a claude exposed only as a shell
     /// function or alias (which `isExecutableFile` rightly rejects) makes every
-    /// poll spawn two login shells instead of one -- re-sourcing the user's rc
-    /// files ~3600x/hour, the precise cost this resolution exists to avoid.
+    /// fetch spawn two login shells instead of one, the precise cost this
+    /// resolution exists to avoid.
     private nonisolated(unsafe) static var didAttemptClaudePathResolution = false
 
     private static func resolvedClaudePath() async -> String? {
         // Re-check the cached path is still executable. claude auto-updates
         // and can be moved or removed while Canopy runs; a stale path would
-        // fail every poll, and consecutive failures disable reconciliation for
-        // the rest of the session. A stale entry re-opens the resolution.
+        // fail every fetch, and consecutive failures stop Canopy from asking
+        // for the rest of the session. A stale entry re-opens the resolution.
         if let cached = cachedClaudePath {
             if FileManager.default.isExecutableFile(atPath: cached) { return cached }
             cachedClaudePath = nil
             didAttemptClaudePathResolution = false
         }
         // Nothing cached and we already tried: don't spawn a login shell every
-        // poll only to fail the same way.
+        // time only to fail the same way.
         if didAttemptClaudePathResolution { return nil }
         didAttemptClaudePathResolution = true
 
@@ -192,8 +161,8 @@ enum ClaudeAgentsService {
         process.standardError = FileHandle.nullDevice
 
         guard (try? process.run()) != nil else { return nil }
-        // Same watchdog as fetch(): a hung rc file must not wedge the poll
-        // loop, and this process is spawned before fetch()'s own watchdog.
+        // Same watchdog as fetch(): a hung rc file must not wedge the
+        // refresh, and this process is spawned before fetch()'s own watchdog.
         let watchdog = DispatchWorkItem { [weak process] in
             if process?.isRunning == true { process?.terminate() }
         }
@@ -211,18 +180,17 @@ enum ClaudeAgentsService {
     }
 
     /// Runs `claude agents --json` and decodes it. Returns nil on any failure,
-    /// which callers treat as "no data this cycle", not as "no sessions".
+    /// which callers treat as "no data", not as "no sessions".
     ///
-    /// ONE invocation per poll cycle for ALL sessions -- deliberately no
+    /// ONE invocation for ALL sessions -- deliberately no
     /// `--cwd`. At ~0.3 s per call, filtering per worktree would cost
     /// 0.3 × N for data a single call already contains.
     static func fetch() async -> [ClaudeAgent]? {
         let process = Process()
         // Resolve claude through a login shell ONCE, then invoke it directly.
         // The GUI PATH is not the shell PATH (claude is usually only on PATH
-        // via .zshrc), but re-sourcing the rc files on a 2-second loop costs
-        // ~0.1 s of the 0.33 s per call and re-runs the user's shell startup
-        // 1800 times an hour for a path that does not change.
+        // via .zshrc), but re-sourcing the rc files costs ~0.1 s of the
+        // 0.33 s per call for a path that does not change.
         if let path = await resolvedClaudePath() {
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = ["agents", "--json"]
@@ -241,7 +209,7 @@ enum ClaudeAgentsService {
             return nil
         }
 
-        // A hung rc file would otherwise wedge the poll loop forever.
+        // A hung rc file would otherwise wedge the refresh forever.
         let watchdog = DispatchWorkItem { [weak process] in
             if process?.isRunning == true { process?.terminate() }
         }

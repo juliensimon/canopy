@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 import UserNotifications
 @testable import Canopy
 
@@ -98,29 +99,105 @@ struct NotificationServiceTests {
     // UNUserNotificationCenter.current() requires a bundled app and crashes
     // otherwise. The post methods are therefore only exercised via the real app.
 
-    /// "Session finished" for a permission prompt is actively misleading:
-    /// nothing finished, the agent is stalled and stays stalled.
-    @Test func needsInputNotificationBodyDiffersFromFinished() {
-        let id = UUID()
-        let finished = NotificationService.makeContent(title: "p", subtitle: "s", sessionId: id)
-        let needsInput = NotificationService.makeContent(
-            title: "p", subtitle: "s", sessionId: id,
-            body: NotificationService.needsInputBody
-        )
-        #expect(finished.body == NotificationService.finishedBody)
-        #expect(needsInput.body != finished.body)
-    }
-
-    /// Routing must be identical so clicking either notification selects the
-    /// same session.
-    @Test func needsInputNotificationRoutesToSession() {
+    /// Routing must be identical whatever the text, so clicking any
+    /// notification selects its session.
+    @Test func customBodyKeepsTheRouting() {
         let id = UUID()
         let content = NotificationService.makeContent(
-            title: "p", subtitle: "s", sessionId: id,
-            body: NotificationService.needsInputBody
+            title: "p", subtitle: "s", sessionId: id, body: "Needs permission: approve Bash: ls"
         )
+        #expect(content.body == "Needs permission: approve Bash: ls")
         #expect(content.threadIdentifier == id.uuidString)
         #expect(content.userInfo["sessionId"] as? String == id.uuidString)
     }
 
+    // MARK: - When to notify
+
+    @Test @MainActor func notifiesOnTheTransitionsThatMatter() {
+        #expect(AppState.notification(from: .working, to: .justFinished) == .finished)
+        #expect(AppState.notification(from: .working, to: .needsInput) == .needsInput)
+        #expect(AppState.notification(from: .working, to: .failed) == .failed)
+        #expect(AppState.notification(from: .justFinished, to: .idle) == nil)
+        #expect(AppState.notification(from: .needsInput, to: .working) == nil)
+        #expect(AppState.notification(from: .needsInput, to: .idle) == nil)
+    }
+
+    /// From the agent's report to the words on screen. "Session finished" for
+    /// a permission prompt is actively misleading: nothing finished, the agent
+    /// is stalled and stays stalled.
+    @Test(arguments: [
+        (true, true, ["Needs permission: approve Bash: ls", "Error", "Session finished"]),
+        (false, true, ["Needs permission: approve Bash: ls"]),
+        (true, false, ["Error", "Session finished"]),
+    ])
+    @MainActor func reportsBecomeNotifications(
+        onFinish: Bool, onNeedsInput: Bool, expected: [String]
+    ) async throws {
+        _ = NSApplication.shared    // AppState reads NSApp.isActive; false here
+        let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
+        state.settings.notifyOnFinish = onFinish
+        state.settings.notifyOnNeedsInput = onNeedsInput
+        var bodies: [String] = []
+        state.postSessionNotification = { _, subtitle, _, body in
+            #expect(subtitle == "feature")
+            bodies.append(body)
+        }
+        let session = SessionInfo(name: "feature", workingDirectory: "/tmp/wt-notify")
+        state.sessions.append(session)
+        let terminal = state.terminalSession(for: session)
+
+        let message = Data("approve Bash: ls".utf8).base64EncodedString()
+        let steps = [
+            ("state=working", ""), ("state=blocked:kind=permission:msg=\(message)", "Needs permission: approve Bash: ls"),
+            ("state=working", ""), ("state=error", "Error"),
+            ("state=working", ""), ("state=done", "Session finished"), ("state=idle", ""),
+        ]
+        for (payload, body) in steps {
+            _ = terminal.handleStatusPayload(Array(payload.utf8)[...])
+            try await Task.sleep(for: .milliseconds(400))
+            // On a busy machine, the next report could overtake this one's
+            // notification and cancel it.
+            let deadline = Date().addingTimeInterval(10)
+            while expected.contains(body), bodies.last != body, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        #expect(bodies == expected)
+    }
+
+    /// Printing a hostile file can flip a tab thousands of times a second, and
+    /// an approval an agent's own rules answer at once never needed you.
+    @Test @MainActor func aStateThatDoesNotLastNotifiesNobody() async throws {
+        _ = NSApplication.shared
+        let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
+        var bodies: [String] = []
+        state.postSessionNotification = { _, _, _, body in bodies.append(body) }
+        let session = SessionInfo(name: "feature", workingDirectory: "/tmp/wt-flood")
+        state.sessions.append(session)
+        let terminal = state.terminalSession(for: session)
+
+        for _ in 0..<1000 {
+            _ = terminal.handleStatusPayload(Array("state=blocked".utf8)[...])
+            _ = terminal.handleStatusPayload(Array("state=working".utf8)[...])
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(bodies.isEmpty)
+
+        _ = terminal.handleStatusPayload(Array("state=blocked".utf8)[...])
+        for _ in 0..<750 where bodies.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(bodies == ["Waiting for your input"])
+    }
+
+    /// A newer notification replaces the last one for the same session, so an
+    /// answered prompt does not stay behind in Notification Center.
+    @Test func oneNotificationPerSession() {
+        let id = UUID()
+        let content = NotificationService.makeContent(title: "p", subtitle: "s", sessionId: id)
+        #expect(NotificationService.makeRequest(content, sessionId: id).identifier
+            == NotificationService.makeRequest(content, sessionId: id).identifier)
+        #expect(NotificationService.makeRequest(content, sessionId: id).identifier
+            != NotificationService.makeRequest(content, sessionId: UUID()).identifier)
+    }
 }

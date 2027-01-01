@@ -492,8 +492,8 @@ struct SessionContextAppStateTests {
         #expect(state.activeSessionContext == nil)
     }
 
-    /// The id is followed on the 2 s agent poll but the segment is refreshed
-    /// on the 10 s one, so after a `/clear` the bar would go on showing the
+    /// The id changes as soon as the terminal goes quiet but the segment is
+    /// refreshed every 10 s, so after a `/clear` the bar would go on showing the
     /// dead transcript's numbers for up to ten more seconds -- the exact stale
     /// reading this feature exists to avoid. Clearing synchronously means the
     /// worst case is a briefly absent segment rather than a wrong one.

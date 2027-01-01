@@ -69,6 +69,20 @@ struct SandboxChecker {
         await succeeds("which \(name)")
     }
 
+    /// Stops a session's VM and returns at once, because an app that is
+    /// quitting cannot wait.
+    static func stop(_ vm: SessionVM) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: loginShell())
+        process.arguments = ["-ilc", vm.stopCommand]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch {
+            NSLog("Canopy: could not stop %@ (%@)", vm.name, "\(error)")
+        }
+    }
+
     /// Returns true if the given shell command exits 0 in a login shell.
     static func succeeds(_ command: String) async -> Bool {
         let process = Process()
