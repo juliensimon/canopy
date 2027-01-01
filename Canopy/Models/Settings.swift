@@ -57,19 +57,16 @@ enum SandboxBackend: String, Codable {
     /// `.claudeNative` qualifies: Seatbelt confines what Bash may touch, but
     /// the process is an ordinary host grandchild of Canopy's PTY shell.
     /// `.appleContainer` does not -- it writes its registry entry into the
-    /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid and
-    /// the peer socket is unreachable from the host. `.dockerSbx` shares
-    /// nothing of ~/.claude at all.
+    /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid.
+    /// `.dockerSbx` shares nothing of ~/.claude at all.
     var reportsToHostAgentRegistry: Bool { self == .off || self == .claudeNative }
 
     /// Whether the registry entry this backend writes can be trusted to say
-    /// *which conversation* a session is running, as opposed to how busy it is.
+    /// *which conversation* a session is running.
     ///
-    /// A wider set than `reportsToHostAgentRegistry`, because that gate covers
-    /// only half of what it was doing. `.appleContainer` bind-mounts
-    /// ~/.claude, so its entry and its transcript both land on the host --
-    /// which is precisely why Canopy can read its transcript at all. What
-    /// cannot be trusted there is status: the peer socket is unreachable.
+    /// A wider set than `reportsToHostAgentRegistry`. `.appleContainer`
+    /// bind-mounts ~/.claude, so its entry and its transcript both land on the
+    /// host -- which is precisely why Canopy can read its transcript at all.
     ///
     /// The guest-namespace pid is no obstacle to identity. Nothing here
     /// resolves a pid to a host process; it only compares one against a pid
@@ -78,7 +75,7 @@ enum SandboxBackend: String, Codable {
     /// works as an opaque equality token inside a container exactly as outside.
     ///
     /// `.dockerSbx` shares nothing of ~/.claude, so nothing about it can be
-    /// believed -- not status, and not identity either.
+    /// believed.
     var reportsHostRegistryIdentity: Bool {
         reportsToHostAgentRegistry || self == .appleContainer
     }

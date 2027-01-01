@@ -3,13 +3,9 @@ import Foundation
 @testable import Canopy
 
 /// `claude agents --json` reports every live `claude` process on the machine.
-/// Canopy uses it to answer two questions it previously guessed at:
-/// which conversation a tab is running, and whether that conversation is busy,
-/// idle, or blocked waiting on the user.
+/// Canopy uses it to learn which conversation a tab is running.
 ///
-/// Fixtures are literal JSON copied from real output, including a real
-/// status-less sdk-cli entry (3 of 11 live entries had no `status` key when
-/// this was written).
+/// Fixtures are literal JSON copied from real output.
 @Suite("ClaudeAgentsService")
 struct ClaudeAgentsServiceTests {
 
@@ -23,13 +19,13 @@ struct ClaudeAgentsServiceTests {
     /// picking the wrong one binds it to a stranger's transcript. Once a tab
     /// knows which process it took its id from, that set is no longer
     /// ambiguous *to that tab* -- and giving up costs it a `/clear` it would
-    /// otherwise follow, plus its live status.
+    /// otherwise follow.
     @Test func prefersTheAdoptedProcessAmongAmbiguousMatches() {
         let mine = ClaudeProcessIdentity(pid: 4242, startedAt: 1_000)
         let agents = [
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "theirs", status: "busy",
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "theirs",
                         startedAt: 2_000, pid: 9999),
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "mine", status: "idle",
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "mine",
                         startedAt: 1_000, pid: 4242),
         ]
 
@@ -45,8 +41,8 @@ struct ClaudeAgentsServiceTests {
     /// behaviour stands: Canopy cannot know which is the tab's.
     @Test func staysAmbiguousWithNoAdoptedProcess() {
         let agents = [
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "a", status: "busy", startedAt: 1_000, pid: 1),
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "b", status: "busy", startedAt: 2_000, pid: 2),
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "a", startedAt: 1_000, pid: 1),
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "b", startedAt: 2_000, pid: 2),
         ]
 
         #expect(ClaudeAgentsService.agent(forWorktree: "/tmp/wt", in: agents, preferring: nil)
@@ -58,8 +54,8 @@ struct ClaudeAgentsServiceTests {
     @Test func staysAmbiguousWhenTheAdoptedProcessIsAbsent() {
         let mine = ClaudeProcessIdentity(pid: 4242, startedAt: 1_000)
         let agents = [
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "a", status: "busy", startedAt: 5_000, pid: 7),
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "b", status: "busy", startedAt: 6_000, pid: 8),
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "a", startedAt: 5_000, pid: 7),
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "b", startedAt: 6_000, pid: 8),
         ]
 
         #expect(ClaudeAgentsService.agent(forWorktree: "/tmp/wt", in: agents, preferring: mine)
@@ -71,7 +67,7 @@ struct ClaudeAgentsServiceTests {
     @Test func aLoneAgentIsStillReturnedRegardlessOfPreference() {
         let mine = ClaudeProcessIdentity(pid: 4242, startedAt: 1_000)
         let agents = [
-            ClaudeAgent(cwd: "/tmp/wt", sessionId: "only", status: "busy", startedAt: 9_000, pid: 7)
+            ClaudeAgent(cwd: "/tmp/wt", sessionId: "only", startedAt: 9_000, pid: 7)
         ]
 
         guard case .one(let picked) = ClaudeAgentsService.agent(
@@ -129,33 +125,7 @@ struct ClaudeAgentsServiceTests {
         #expect(agents.count == 2)
         #expect(agents[0].sessionId == "28619ed8-8eb5-4461-883b-b9dc15f2a591")
         #expect(agents[0].cwd == "/Users/julien/Development/canopy")
-        #expect(agents[0].status == "busy")
         #expect(agents[0].startedAt == 1786035803954)
-    }
-
-    /// sdk-cli entries carry no `status` key at all. One odd entry must never
-    /// blind Canopy to every other session, so `status` is optional -- this
-    /// fails the moment someone makes it required.
-    @Test func missingStatusDecodesRatherThanFailing() throws {
-        let agents = try #require(ClaudeAgentsService.parse(data("""
-        [
-          {"pid":18660,"cwd":"/Users/julien/.claude-mem/observer-sessions",
-           "kind":"interactive","startedAt":1786096015426,
-           "sessionId":"0a61d62b-4b0b-45ff-ae63-c3cdd94b5c88","name":"observer-sessions-e1"},
-          {"pid":1,"cwd":"/tmp/wt","sessionId":"abc","status":"idle"}
-        ]
-        """)))
-
-        #expect(agents.count == 2)
-        #expect(agents[0].status == nil)
-        #expect(agents[1].status == "idle")
-    }
-
-    @Test func unknownStatusValueDoesNotFailDecode() throws {
-        let agents = try #require(ClaudeAgentsService.parse(data(
-            #"[{"cwd":"/tmp/wt","sessionId":"abc","status":"teleporting"}]"#
-        )))
-        #expect(agents[0].status == "teleporting")
     }
 
     /// An old CLI prints usage text; a missing one prints a shell error.
@@ -179,9 +149,9 @@ struct ClaudeAgentsServiceTests {
 
     // MARK: - Matching
 
-    private func agent(cwd: String, sessionId: String = "s", status: String? = "idle",
+    private func agent(cwd: String, sessionId: String = "s",
                        startedAt: Double? = 0) -> ClaudeAgent {
-        ClaudeAgent(cwd: cwd, sessionId: sessionId, status: status, startedAt: startedAt, pid: nil)
+        ClaudeAgent(cwd: cwd, sessionId: sessionId, startedAt: startedAt, pid: nil)
     }
 
     @Test func matchesExactWorktreePath() {
@@ -236,41 +206,6 @@ struct ClaudeAgentsServiceTests {
 
     @Test func noMatchReturnsNone() {
         #expect(ClaudeAgentsService.agent(forWorktree: "/tmp/wt", in: []) == .none)
-    }
-
-    // MARK: - Status mapping
-
-    @Test func busyMapsToWorking() {
-        #expect(ClaudeAgentsService.activity(for: "busy") == .working)
-    }
-
-    /// `shell` means a Bash tool call is running -- still working, not idle.
-    @Test func shellMapsToWorking() {
-        #expect(ClaudeAgentsService.activity(for: "shell") == .working)
-    }
-
-    /// The whole point of this service: claude reports `waiting` when it is
-    /// blocked on a dialog, which includes permission prompts. The PTY goes
-    /// silent in exactly that situation, which is why the 5-second heuristic
-    /// declared the session finished mid-turn.
-    @Test func waitingMapsToNeedsInput() {
-        #expect(ClaudeAgentsService.activity(for: "waiting") == .needsInput)
-    }
-
-    @Test func idleMapsToIdle() {
-        #expect(ClaudeAgentsService.activity(for: "idle") == .idle)
-    }
-
-    /// The most important mapping in the suite: conflating "unknown" with
-    /// "idle" would fire a false finish notification for every sdk-cli entry
-    /// and every status value the CLI adds later. No opinion means the PTY
-    /// heuristic keeps running.
-    @Test func absentStatusMapsToNilNotIdle() {
-        #expect(ClaudeAgentsService.activity(for: nil) == nil)
-    }
-
-    @Test func unknownStatusMapsToNil() {
-        #expect(ClaudeAgentsService.activity(for: "teleporting") == nil)
     }
 
     // MARK: - fetch (the impure edge)

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 import UserNotifications
 @testable import Canopy
 
@@ -98,29 +99,59 @@ struct NotificationServiceTests {
     // UNUserNotificationCenter.current() requires a bundled app and crashes
     // otherwise. The post methods are therefore only exercised via the real app.
 
-    /// "Session finished" for a permission prompt is actively misleading:
-    /// nothing finished, the agent is stalled and stays stalled.
-    @Test func needsInputNotificationBodyDiffersFromFinished() {
-        let id = UUID()
-        let finished = NotificationService.makeContent(title: "p", subtitle: "s", sessionId: id)
-        let needsInput = NotificationService.makeContent(
-            title: "p", subtitle: "s", sessionId: id,
-            body: NotificationService.needsInputBody
-        )
-        #expect(finished.body == NotificationService.finishedBody)
-        #expect(needsInput.body != finished.body)
-    }
-
-    /// Routing must be identical so clicking either notification selects the
-    /// same session.
-    @Test func needsInputNotificationRoutesToSession() {
+    /// Routing must be identical whatever the text, so clicking any
+    /// notification selects its session.
+    @Test func customBodyKeepsTheRouting() {
         let id = UUID()
         let content = NotificationService.makeContent(
-            title: "p", subtitle: "s", sessionId: id,
-            body: NotificationService.needsInputBody
+            title: "p", subtitle: "s", sessionId: id, body: "Needs permission: approve Bash: ls"
         )
+        #expect(content.body == "Needs permission: approve Bash: ls")
         #expect(content.threadIdentifier == id.uuidString)
         #expect(content.userInfo["sessionId"] as? String == id.uuidString)
     }
 
+    // MARK: - When to notify
+
+    @Test @MainActor func notifiesOnTheTransitionsThatMatter() {
+        #expect(AppState.notification(from: .working, to: .justFinished) == .finished)
+        #expect(AppState.notification(from: .working, to: .needsInput) == .needsInput)
+        #expect(AppState.notification(from: .working, to: .failed) == .failed)
+        #expect(AppState.notification(from: .justFinished, to: .idle) == nil)
+        #expect(AppState.notification(from: .needsInput, to: .working) == nil)
+        #expect(AppState.notification(from: .needsInput, to: .idle) == nil)
+    }
+
+    /// From the agent's report to the words on screen. "Session finished" for
+    /// a permission prompt is actively misleading: nothing finished, the agent
+    /// is stalled and stays stalled.
+    @Test(arguments: [
+        (true, true, ["Needs permission: approve Bash: ls", "Error", "Session finished"]),
+        (false, true, ["Needs permission: approve Bash: ls"]),
+        (true, false, ["Error", "Session finished"]),
+    ])
+    @MainActor func reportsBecomeNotifications(
+        onFinish: Bool, onNeedsInput: Bool, expected: [String]
+    ) throws {
+        _ = NSApplication.shared    // AppState reads NSApp.isActive; false here
+        let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
+        state.settings.notifyOnFinish = onFinish
+        state.settings.notifyOnNeedsInput = onNeedsInput
+        var bodies: [String] = []
+        state.postSessionNotification = { _, subtitle, _, body in
+            #expect(subtitle == "feature")
+            bodies.append(body)
+        }
+        let session = SessionInfo(name: "feature", workingDirectory: "/tmp/wt-notify")
+        state.sessions.append(session)
+        let terminal = state.terminalSession(for: session)
+
+        let message = Data("approve Bash: ls".utf8).base64EncodedString()
+        for payload in ["state=working", "state=blocked:kind=permission:msg=\(message)",
+                        "state=working", "state=error", "state=working", "state=done", "state=idle"] {
+            _ = terminal.handleStatusPayload(Array(payload.utf8)[...])
+        }
+
+        #expect(bodies == expected)
+    }
 }

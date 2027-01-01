@@ -16,24 +16,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         _ = try? await center.requestAuthorization(options: [.alert, .sound])
     }
 
-    func postSessionFinished(title: String, subtitle: String, sessionId: UUID) {
-        let content = Self.makeContent(title: title, subtitle: subtitle, sessionId: sessionId)
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
-    }
-
-    /// A blocked session is not a finished one, and saying "Session finished"
-    /// for a permission prompt is actively misleading -- the agent is stalled
-    /// and will stay stalled until someone answers.
-    func postSessionNeedsInput(title: String, subtitle: String, sessionId: UUID) {
-        let content = Self.makeContent(
-            title: title, subtitle: subtitle, sessionId: sessionId,
-            body: Self.needsInputBody
-        )
+    func postSession(title: String, subtitle: String, sessionId: UUID, body: String) {
+        let content = Self.makeContent(title: title, subtitle: subtitle, sessionId: sessionId, body: body)
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
@@ -56,7 +40,6 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated static let finishedBody = "Session finished"
-    nonisolated static let needsInputBody = "Waiting for your input"
 
     nonisolated static func makeContent(
         title: String,

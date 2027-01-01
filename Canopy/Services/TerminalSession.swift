@@ -27,7 +27,6 @@ final class TerminalSession: ObservableObject {
 
     var hasCompletedSetup = false
     var onProcessExit: ((UUID) -> Void)?
-    var onSessionFinished: ((UUID, String) -> Void)?
     /// Called after every change, with `agentStatus` already up to date.
     var onActivityChange: ((UUID, _ old: SessionActivity, _ new: SessionActivity) -> Void)?
     /// Called once the terminal has been quiet for `settleDelay`, unless the
@@ -261,23 +260,8 @@ final class TerminalSession: ObservableObject {
         // has reported, its output says nothing new: a permission prompt keeps
         // redrawing while it waits.
         guard agentStatus == nil, !agentIsLeaving, !atPrompt else { return }
-        // .needsInput is sticky here for the same reason.
-        if activity != .needsInput {
-            setActivity(.working)
-        }
+        setActivity(.working)
         restartIdleTimer()
-    }
-
-    /// Applies activity reported by `claude agents`, which outranks the
-    /// PTY-silence heuristic but not what the agent says through the terminal.
-    /// Cancels the pending timers so the two mechanisms cannot fight: without
-    /// this, the 5-second timer would still fire `.justFinished` over an
-    /// authoritative `.needsInput`.
-    func setAuthoritativeActivity(_ newActivity: SessionActivity) {
-        guard agentStatus == nil else { return }
-        idleTimer?.cancel()
-        justFinishedTimer?.cancel()
-        setActivity(newActivity)
     }
 
     private func setActivity(_ newActivity: SessionActivity) {
@@ -389,7 +373,6 @@ final class TerminalSession: ObservableObject {
             guard !Task.isCancelled else { return }
             if self.activity == .working {
                 self.setActivity(.justFinished)
-                self.onSessionFinished?(self.id, self.title)
                 self.startJustFinishedTimer()
             }
         }

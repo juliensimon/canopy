@@ -91,7 +91,6 @@ final class AppState: ObservableObject {
     private var cachedPRsByRepo: [String: [GitPRInfo]] = [:]
     private var lastPRRefreshByRepo: [String: Date] = [:]
     private var gitPollTask: Task<Void, Never>?
-    private var agentsPollTask: Task<Void, Never>?
 
     private let lastUpdateCheckKey = "canopy.lastUpdateCheck"
     private let updateCheckInterval: TimeInterval = 24 * 60 * 60
@@ -217,80 +216,119 @@ final class AppState: ObservableObject {
             return existing
         }
         let ts = TerminalSession(id: sessionInfo.id, workingDirectory: sessionInfo.workingDirectory, disableAltScreen: settings.disableAltScreen)
-        ts.onSessionFinished = { [weak self] sessionId, _ in
-            self?.postFinishNotification(for: sessionId)
+        ts.onActivityChange = { [weak self] sessionId, old, new in
+            guard let kind = Self.notification(from: old, to: new) else { return }
+            self?.notify(kind, for: sessionId)
+        }
+        ts.onOutputSettled = { [weak self] sessionId in
+            self?.refreshClaudeIdentities(for: sessionId)
         }
         terminalSessions[sessionInfo.id] = ts
         return ts
     }
 
-    private func postFinishNotification(for sessionId: UUID) {
-        guard settings.notifyOnFinish, !NSApp.isActive else { return }
-        guard let session = sessions.first(where: { $0.id == sessionId }) else { return }
+    enum SessionNotification { case finished, needsInput, failed }
+
+    /// Which change in a session's activity is worth interrupting you for.
+    static func notification(
+        from old: SessionActivity, to new: SessionActivity
+    ) -> SessionNotification? {
+        guard old != new else { return nil }
+        switch new {
+        case .justFinished: return .finished
+        case .needsInput: return .needsInput
+        case .failed: return .failed
+        case .idle, .working: return nil
+        }
+    }
+
+    /// Replaced in tests: `NotificationService.shared` needs a real app bundle.
+    var postSessionNotification: (
+        _ title: String, _ subtitle: String, _ sessionId: UUID, _ body: String
+    ) -> Void = {
+        NotificationService.shared.postSession(title: $0, subtitle: $1, sessionId: $2, body: $3)
+    }
+
+    private func notify(_ kind: SessionNotification, for sessionId: UUID) {
+        guard let session = sessions.first(where: { $0.id == sessionId }),
+              let terminal = terminalSessions[sessionId] else { return }
+
+        switch kind {
+        case .finished, .failed:
+            guard settings.notifyOnFinish, !NSApp.isActive else { return }
+        case .needsInput:
+            // Unlike the others, this fires even when Canopy is the active app
+            // -- unless the blocked session IS the tab on screen, where you can
+            // already see it. You are usually looking at a different tab while
+            // another blocks, and a blocked session stays blocked until
+            // answered.
+            guard settings.notifyOnNeedsInput,
+                  !NSApp.isActive || sessionId != activeSessionId else { return }
+        }
 
         let projectName = projects.first(where: { $0.id == session.projectId })?.name
-        NotificationService.shared.postSessionFinished(
-            title: projectName ?? "Canopy",
-            subtitle: session.name,
-            sessionId: sessionId
+        postSessionNotification(
+            projectName ?? "Canopy", session.name, sessionId,
+            kind == .finished ? NotificationService.finishedBody : terminal.activityDescription
         )
     }
 
-    /// Unlike the finish notification, this fires even when Canopy is the
-    /// active app -- unless the blocked session IS the tab on screen, where you
-    /// can already see it. You are usually looking at a different tab while
-    /// another blocks, and a blocked session stays blocked until answered.
-    private func postNeedsInputNotification(for sessionId: UUID) {
-        guard settings.notifyOnNeedsInput else { return }
-        guard !NSApp.isActive || sessionId != activeSessionId else { return }
-        guard let session = sessions.first(where: { $0.id == sessionId }) else { return }
+    // MARK: - Claude Session Identity
 
-        let projectName = projects.first(where: { $0.id == session.projectId })?.name
-        NotificationService.shared.postSessionNeedsInput(
-            title: projectName ?? "Canopy",
-            subtitle: session.name,
-            sessionId: sessionId
-        )
+    /// Replaced in tests.
+    var fetchClaudeAgents: () async -> [ClaudeAgent]? = { await ClaudeAgentsService.fetch() }
+
+    private var identityRefresh: Task<Void, Never>?
+    private var identityRefreshRequested = false
+    private var identityFailures = 0
+    private static let maxIdentityFailures = 3
+
+    /// Asks Claude Code which conversations are running.
+    ///
+    /// Called when a session's terminal goes quiet, never on a timer: an id
+    /// only changes when Claude starts or is told to `/clear`, and both print.
+    /// One `claude agents --json` covers every session, so requests made while
+    /// one is running share a single follow-up.
+    func refreshClaudeIdentities(for sessionId: UUID) {
+        guard identityFailures < Self.maxIdentityFailures,
+              let session = sessions.first(where: { $0.id == sessionId }),
+              sandboxBackend(for: session).reportsHostRegistryIdentity else { return }
+        guard identityRefresh == nil else {
+            identityRefreshRequested = true
+            return
+        }
+
+        identityRefresh = Task { @MainActor [weak self] in
+            while let self {
+                if let agents = await self.fetchClaudeAgents() {
+                    self.identityFailures = 0
+                    self.adoptClaudeIdentities(agents)
+                } else {
+                    self.identityFailures += 1
+                    if self.identityFailures == Self.maxIdentityFailures {
+                        // Not an error state: sessions Canopy launched already
+                        // have an id. Only following `/clear` is lost.
+                        NSLog("Canopy: `claude agents --json` unavailable; no longer asking")
+                    }
+                }
+                guard self.identityRefreshRequested,
+                      self.identityFailures < Self.maxIdentityFailures else { break }
+                self.identityRefreshRequested = false
+            }
+            self?.identityRefresh = nil
+        }
     }
 
-    // MARK: - Live Agent Reconciliation
-
-    /// Consecutive idle observations required before a turn counts as
-    /// finished. Status flaps to idle between tool calls inside a single
-    /// turn, so one observation is not a turn boundary.
-    static let confirmedIdlePolls = 2
-
-    /// Whether a busy → idle transition is confirmed rather than a flap.
-    static func confirmsFinish(wasWorking: Bool, consecutiveIdleObservations: Int) -> Bool {
-        wasWorking && consecutiveIdleObservations >= confirmedIdlePolls
-    }
-
-    /// Consecutive idle observations per session, for the flap guard above.
-    /// Cleared in performCloseSession alongside the other per-session
-    /// dictionaries, so it cannot outlive the sessions it describes.
-    private(set) var agentIdleObservations: [UUID: Int] = [:]
-
-    /// Applies a poll of `claude agents --json` to the live sessions.
+    /// Updates which conversation each tab is running from the output of
+    /// `claude agents --json`. What a session is *doing* comes from its
+    /// terminal instead; see `TerminalSession.handleStatusPayload`.
     ///
-    /// Claude Code reports what it is actually doing, which the PTY cannot:
-    /// a permission prompt emits no bytes, so the 5-second silence heuristic
-    /// declared such sessions finished mid-turn and then decayed them to a
-    /// grey dot indistinguishable from an empty prompt.
-    ///
-    /// Two gates, not one, because the registry makes two different claims.
-    ///
-    /// *Identity* -- which conversation a tab is running -- is read for every
-    /// backend whose entry lands on the host (`reportsHostRegistryIdentity`:
-    /// `.off`, `.claudeNative`, `.appleContainer`). A container bind-mounts
-    /// ~/.claude, which is the same reason its transcript is readable at all.
-    ///
-    /// *Status* -- whether it is busy, idle or blocked -- is read only for
-    /// backends that run Claude as a host process (`reportsToHostAgentRegistry`:
-    /// `.off`, `.claudeNative`). A container's peer socket is unreachable from
-    /// the host, so believing its status would make the activity dots lie.
-    ///
-    /// `.dockerSbx` shares nothing of ~/.claude and is excluded from both.
-    func applyAgents(_ agents: [ClaudeAgent]) {
+    /// Read for every backend whose registry entry lands on the host
+    /// (`reportsHostRegistryIdentity`: `.off`, `.claudeNative`,
+    /// `.appleContainer`). A container bind-mounts ~/.claude, which is the same
+    /// reason its transcript is readable at all. `.dockerSbx` shares nothing of
+    /// ~/.claude and is excluded.
+    func adoptClaudeIdentities(_ agents: [ClaudeAgent]) {
         for session in sessions {
             let backend = sandboxBackend(for: session)
             guard backend.reportsHostRegistryIdentity,
@@ -303,17 +341,7 @@ final class AppState: ObservableObject {
             guard case .one(let agent) = ClaudeAgentsService.agent(
                 forWorktree: session.workingDirectory, in: agents,
                 preferring: terminal.adoptedClaudeProcess
-            ) else {
-                agentIdleObservations[session.id] = 0
-                // No live agent speaks for this tab. .needsInput is sticky
-                // against PTY output, so if it is not released here nothing
-                // ever will: quitting claude back to the shell prompt makes
-                // the agent vanish while the PTY lives on, and the tab would
-                // sit amber (and counted in "N need input") for the rest of
-                // the app's life.
-                releaseNeedsInput(terminal)
-                continue
-            }
+            ) else { continue }
 
             // Fill in a missing id only -- never replace one we already have.
             // Overwriting would reintroduce exactly the hijack loadSessions
@@ -360,124 +388,6 @@ final class AppState: ObservableObject {
                 // same directory, which fails on pid or start time.
                 assignClaudeSessionId(agent.sessionId, to: session.id)
             }
-
-            // No opinion -> leave the PTY heuristic in charge. Reset the
-            // counter too: "two consecutive idle polls" must mean consecutive.
-            // Keeping a stale count across an opinion-less poll lets an idle
-            // from before the gap pair with one after it and confirm a finish
-            // that never happened.
-            // Everything above is identity. Status is a different claim, and a
-            // container cannot make it: its peer socket is unreachable, so a
-            // reported busy/idle would make the activity dots lie.
-            //
-            // Reset the idle counter on the way out, as every other early
-            // return here does. A session's backend can change under it -- the
-            // project or global setting is editable while a tab is open -- and
-            // a count left over from when it was a host backend would count
-            // towards a confirmed finish the moment host status resumed.
-            guard backend.reportsToHostAgentRegistry else {
-                agentIdleObservations[session.id] = 0
-                continue
-            }
-
-            guard let reported = ClaudeAgentsService.activity(for: agent.status) else {
-                agentIdleObservations[session.id] = 0
-                continue
-            }
-
-            let previous = terminal.activity
-            guard reported == .idle else {
-                agentIdleObservations[session.id] = 0
-                terminal.setAuthoritativeActivity(reported)
-                // Only on the transition: a session sits in `waiting` for as
-                // long as the prompt is open, and re-notifying every poll
-                // would be a 2-second alarm clock.
-                if reported == .needsInput, previous != .needsInput {
-                    postNeedsInputNotification(for: session.id)
-                }
-                continue
-            }
-
-            let idleCount = (agentIdleObservations[session.id] ?? 0) + 1
-            agentIdleObservations[session.id] = idleCount
-            let wasWorking = previous == .working || previous == .needsInput
-            guard Self.confirmsFinish(wasWorking: wasWorking, consecutiveIdleObservations: idleCount)
-                    || !wasWorking else { continue }
-
-            if wasWorking {
-                terminal.setAuthoritativeActivity(.justFinished)
-                postFinishNotification(for: session.id)
-            } else if previous != .idle {
-                // Decays the checkmark on the following poll.
-                terminal.setAuthoritativeActivity(.idle)
-            }
-        }
-    }
-
-    /// Whether any session's activity could be reconciled from the host
-    /// registry. When nothing qualifies -- no sessions, or every one of them
-    /// sandboxed -- the poll's subprocess would be pure waste on a 2-second
-    /// loop, so the cycle skips it entirely.
-    var hasReconcilableSessions: Bool {
-        sessions.contains { sandboxBackend(for: $0).reportsHostRegistryIdentity }
-    }
-
-    /// Polls Claude Code for live session state. Separate from the 10 s git
-    /// poll because this drives the activity dots and wants to be responsive.
-    ///
-    /// One `claude agents --json` invocation per cycle covers every session.
-    func startAgentPolling() {
-        agentsPollTask?.cancel()
-        agentsPollTask = Task { @MainActor [weak self] in
-            var consecutiveFailures = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, let self else { break }
-                guard self.hasReconcilableSessions else { continue }
-
-                guard let agents = await ClaudeAgentsService.fetch() else {
-                    consecutiveFailures += 1
-                    if consecutiveFailures >= 3 {
-                        // Not an error state: the fallback is the behaviour
-                        // Canopy shipped with. Say so once and stop trying.
-                        NSLog("Canopy: `claude agents --json` unavailable; using the PTY heuristic")
-                        self.abandonAgentReconciliation()
-                        return
-                    }
-                    continue
-                }
-                consecutiveFailures = 0
-                self.applyAgents(agents)
-            }
-        }
-    }
-
-    /// Hands control back to the PTY heuristic when live data stops arriving.
-    ///
-    /// `.needsInput` is deliberately sticky against PTY output, so ONLY
-    /// authoritative data can clear it. If the poll gives up while a session
-    /// is blocked, nothing ever would -- the tab would sit amber forever.
-    /// Resetting to `.idle` is safe: the next byte on the PTY moves it to
-    /// `.working` again.
-    func abandonAgentReconciliation() {
-        agentIdleObservations.removeAll()
-        // Every state we imposed is frozen, not just .needsInput:
-        // setAuthoritativeActivity cancels the PTY idle and justFinished
-        // timers, so a session left .working has nothing left to move it and
-        // would sit there until the next byte arrives -- which for a session
-        // waiting on a long API turn may be minutes, or never.
-        // .idle is the safe resting state; the next byte restarts the
-        // heuristic normally.
-        for terminal in terminalSessions.values where terminal.activity != .idle {
-            terminal.setAuthoritativeActivity(.idle)
-        }
-    }
-
-    /// Hands a blocked session back to the PTY heuristic. Safe unconditionally:
-    /// the next byte on the PTY moves it to `.working` again.
-    private func releaseNeedsInput(_ terminal: TerminalSession) {
-        if terminal.activity == .needsInput {
-            terminal.setAuthoritativeActivity(.idle)
         }
     }
 
@@ -988,8 +898,8 @@ final class AppState: ObservableObject {
         saveSessions()
 
         // The status bar reads the transcript this id names, and the id is
-        // followed on the 2 s agent poll while the segment refreshes on the
-        // 10 s one. Without this the bar would keep showing the *previous*
+        // followed as soon as the terminal goes quiet while the segment
+        // refreshes every 10 s. Without this the bar would keep showing the *previous*
         // conversation's numbers for up to ten more seconds after a `/clear` --
         // the exact stale reading the segment exists to avoid. Dropping it
         // synchronously makes the worst case a briefly absent segment rather
@@ -1120,7 +1030,6 @@ final class AppState: ObservableObject {
         sessionDiffStats.removeValue(forKey: id)
         sessionCommitsAhead.removeValue(forKey: id)
         sessionPRCount.removeValue(forKey: id)
-        agentIdleObservations.removeValue(forKey: id)
         withAnimation(.easeOut(duration: 0.25)) {
             sessions.removeAll { $0.id == id }
             if activeSessionId == id {

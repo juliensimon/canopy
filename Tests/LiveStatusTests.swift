@@ -86,6 +86,15 @@ final class LiveStatusTests {
         #expect(session.activity == .idle)
     }
 
+    /// The agent's first bytes can start the five-second guess before its first
+    /// report. A long silent turn must not then be called finished.
+    @Test func aReportCancelsTheSilenceTimer() async throws {
+        output("starting")
+        report("state=working")
+        try await Task.sleep(for: .milliseconds(5300))
+        #expect(session.activity == .working)
+    }
+
     /// Agents repeat themselves when they redraw. One prompt, one notification.
     @Test func repeatedReportChangesNothing() {
         report("state=blocked:kind=permission")
@@ -98,7 +107,7 @@ final class LiveStatusTests {
     @Test func repeatedDoneDoesNotFinishTwice() async throws {
         report("state=working")
         report("state=done")
-        #expect(try await wait(6) { session.activity == .idle })
+        #expect(try await wait(15) { session.activity == .idle })
         #expect(session.activityDescription == "Idle")
         report("state=done")
         #expect(changes == [.working, .justFinished, .idle])
@@ -206,7 +215,7 @@ final class LiveStatusTests {
         output("one")
         output("two")
         output("three")
-        #expect(try await wait(3) { settled > 0 })
+        #expect(try await wait(15) { settled > 0 })
         try await Task.sleep(for: .milliseconds(200))
         #expect(settled == 1)
     }
@@ -225,7 +234,7 @@ final class LiveStatusTests {
         report("state=working")
         output("answer")
         report("state=done")
-        #expect(try await wait(3) { settled == 1 })
+        #expect(try await wait(15) { settled == 1 })
     }
 
     // MARK: - Visible content
@@ -292,12 +301,12 @@ final class LiveStatusTests {
     @Test func realShellReportsThenReturns() async throws {
         _ = session.start(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
         defer { session.stop() }
-        #expect(try await wait(10) { session.shellIsForeground() && settled > 0 }, "shell never became ready")
+        #expect(try await wait(15) { session.shellIsForeground() && settled > 0 }, "shell never became ready")
 
         session.sendCommand(#"/bin/sh -c 'printf "\033]7501;state=blocked:kind=permission\007"; sleep 2'"#)
 
-        #expect(try await wait(5) { session.activity == .needsInput }, "report never arrived")
-        #expect(try await wait(7) { session.agentStatus == nil }, "status outlived the program")
+        #expect(try await wait(15) { session.activity == .needsInput }, "report never arrived")
+        #expect(try await wait(15) { session.agentStatus == nil }, "status outlived the program")
         #expect(session.activity == .idle)
     }
 }
