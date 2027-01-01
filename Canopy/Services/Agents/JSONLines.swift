@@ -7,10 +7,13 @@ enum JSONLines {
     /// a time. The bytes are only valid during the call. Returns where the last
     /// line that was complete ended.
     @discardableResult
-    static func forEach(in path: String, from start: Int = 0, _ body: (UnsafeRawBufferPointer) throws -> Void) throws -> Int {
-        let file = open(path, O_RDONLY | O_CLOEXEC)
+    static func forEach(in path: String, from start: Int = 0, lineLimit: Int = 256 << 20, _ body: (UnsafeRawBufferPointer) throws -> Void) throws -> Int {
+        // Without O_NONBLOCK, opening a pipe waits for someone to write to it.
+        let file = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard file >= 0 else { throw CocoaError(.fileReadUnknown) }
         defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, isFile(info) else { throw CocoaError(.fileReadUnknown) }
         guard lseek(file, off_t(start), SEEK_SET) == start else { throw CocoaError(.fileReadUnknown) }
 
         var end = start
@@ -33,6 +36,7 @@ enum JSONLines {
                         rest = rest[(end + 1)...]
                     }
                     started.append(contentsOf: rest)
+                    guard started.count <= lineLimit else { throw CocoaError(.fileReadTooLarge) }
                 }
             }
         }
@@ -71,10 +75,13 @@ enum JSONLines {
         return nil
     }
 
-    /// Changes when the file does. Nil when there is no such file.
+    private static func isFile(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFREG }
+
+    /// Changes when the file does. Nil when there is no such file, or it is
+    /// something else, such as a pipe.
     static func stamp(_ path: String) -> String? {
         var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
+        guard stat(path, &info) == 0, isFile(info) else { return nil }
         return "\(info.st_ino)-\(info.st_size)-\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
     }
 }

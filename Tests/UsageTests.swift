@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 import Testing
 @testable import Canopy
@@ -113,6 +114,8 @@ import Testing
         odd.append(("no usage", line(time + #""message":{"model":"m"}"#), 0))
         odd.append(("an error shown as an answer", line(time + #""message":{"model":"<synthetic>","usage":{"output_tokens":9}}"#), 0))
         odd.append(("numbers that are not", line(time + #""message":{"model":"m","usage":{"output_tokens":"9","input_tokens":null}}"#), 0))
+        odd.append(("numbers nobody can use", String(repeating: line(time + #""message":{"model":"m","usage":{"output_tokens":9223372036854775807,"input_tokens":-9223372036854775808}}"#), count: 2), 0))
+        odd.append(("a time nobody lives in", line(#""timestamp":"9999-01-01T00:00:00Z","# + nine), 0))
         odd.append(("only some of the numbers", line(time + nine), 9))
         odd.append(("a time in another zone", line(#""timestamp":"2027-01-01T12:00:00.000+02:00","# + nine), 9))
         odd.append(("no line end", String(line(time + nine).dropLast()), 9))
@@ -385,6 +388,36 @@ import Testing
     }
 
     // MARK: - What cannot be counted is said
+
+    /// Opening a pipe waits for someone to write to it. A sandboxed agent can
+    /// make one in a folder that is shared with it.
+    @Test(.timeLimit(.minutes(1))) func aPipeDoesNotStopTheCount() async throws {
+        try await withAgentHome { home in
+            try write(claude("m1", output: 10), to: claudeFile(home))
+            #expect(mkfifo(claudeFile(home, "pipe"), 0o600) == 0)
+            #expect(await report(home).total.used == 10)
+        }
+    }
+
+    @Test func aLineWithoutAnEndIsGivenUp() async throws {
+        try await withAgentHome { home in
+            try write(String(repeating: "x", count: 5_000_000) + "\n", to: home + "/long")
+            #expect(throws: CocoaError.self) { try JSONLines.forEach(in: home + "/long", lineLimit: 1 << 20) { _ in } }
+            try JSONLines.forEach(in: home + "/long") { #expect($0.count == 5_000_000) }
+        }
+    }
+
+    /// What this hangs on without the check is `open`, so it runs on its own.
+    @Test func linesAreReadFromFilesOnly() async throws {
+        try await withAgentHome { home in
+            let pipe = home + "/pipe"
+            #expect(mkfifo(pipe, 0o600) == 0)
+            let done = OSAllocatedUnfairLock(initialState: false)
+            Thread.detachNewThread { try? JSONLines.forEach(in: pipe) { _ in }; done.withLock { $0 = true } }
+            for _ in 0..<100 where !done.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(done.withLock { $0 })
+        }
+    }
 
     @Test func unknownFormatIsAnErrorNotEmpty() async throws {
         try await withAgentHome { home in

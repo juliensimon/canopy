@@ -3,7 +3,14 @@ import Foundation
 /// A conversation's tokens are there, but not in a form that can be counted.
 struct UncountedUsage: Error { let reason: String }
 
-private func number(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+/// Anything can be in these files, and adding up absurd numbers would crash.
+private func number(_ value: Any?) -> Int { tokens((value as? NSNumber)?.intValue) }
+private func tokens(_ value: Int?) -> Int { value.flatMap { (0...10_000_000_000).contains($0) ? $0 : nil } ?? 0 }
+
+/// Nil for a time that cannot be when a model was used.
+private func date(_ time: String?) -> Date? { time.flatMap(ClaudeSessionFinder.parseTimestamp).flatMap(plausible) }
+private func date(milliseconds: Double?) -> Date? { milliseconds.flatMap { plausible(Date(timeIntervalSince1970: $0 / 1000)) } }
+private func plausible(_ date: Date) -> Date? { (1_600_000_000..<4_000_000_000).contains(date.timeIntervalSince1970) ? date : nil }
 
 private func files(under folder: String, _ isWanted: (String) -> Bool) -> [String] {
     guard let all = FileManager.default.enumerator(atPath: folder) else { return [] }
@@ -47,7 +54,7 @@ extension ClaudeAdapter {
                   let message = entry["message"] as? [String: Any], let usage = message["usage"] as? [String: Any],
                   // Claude Code's own messages, such as errors.
                   message["model"] as? String != "<synthetic>",
-                  let date = (entry["timestamp"] as? String).flatMap(ClaudeSessionFinder.parseTimestamp) else { return }
+                  let date = date(entry["timestamp"] as? String) else { return }
             let count = TokenCount(input: number(usage["input_tokens"]), cacheWrite: number(usage["cache_creation_input_tokens"]),
                                    cacheRead: number(usage["cache_read_input_tokens"]), output: number(usage["output_tokens"]))
             let id = (message["id"] as? String).map { $0 + "|" + (entry["requestId"] as? String ?? "") }
@@ -96,7 +103,7 @@ extension CodexAdapter {
             guard JSONLines.contains(line, "\"token_usage_record\""), let entry = JSONLines.object(line),
                   entry["type"] as? String == "token_usage_record",
                   let record = entry["payload"] as? [String: Any], let usage = record["usage"] as? [String: Any],
-                  let time = entry["timestamp"] as? String, let date = ClaudeSessionFinder.parseTimestamp(time) else { return }
+                  let time = entry["timestamp"] as? String, let date = date(time) else { return }
             let id = record["response_id"] as? String ?? "\(usageKey(file))#\(time)"
             guard found.insert(id).inserted else { return }
             let read = number(usage["cached_input_tokens"]), write = number(usage["cache_write_input_tokens"])
@@ -131,10 +138,11 @@ extension VibeAdapter {
         }
         var conversation = ConversationUsage(key: usageKey(file), isHelper: session["parentSessionId"] is String, requests: [])
         // Null until the first answer.
-        if let usage = session["tokenUsage"] as? [String: Any] {
+        if let usage = session["tokenUsage"] as? [String: Any],
+           let date = date(milliseconds: (session["updatedAt"] as? NSNumber)?.doubleValue) {
             let read = number(usage["cachedInputTokens"])
             conversation.requests = [TokenEvent(
-                id: file, date: Date(timeIntervalSince1970: Double(number(session["updatedAt"])) / 1000),
+                id: file, date: date,
                 model: (entry["metadata"] as? [String: Any])?["active_model"] as? String ?? "unknown",
                 count: TokenCount(input: max(0, number(usage["inputTokens"]) - read), cacheRead: read,
                                   output: number(usage["outputTokens"])))]
@@ -160,7 +168,7 @@ extension PiAdapter {
             guard JSONLines.contains(line, "\"usage\""), let entry = JSONLines.object(line),
                   let message = entry["message"] as? [String: Any], message["role"] as? String == "assistant",
                   let usage = message["usage"] as? [String: Any], let time = entry["timestamp"] as? String,
-                  let date = ClaudeSessionFinder.parseTimestamp(time) else { return }
+                  let date = date(time) else { return }
             requests.append(TokenEvent(
                 // An entry's id is short enough to come up twice.
                 id: message["responseId"] as? String ?? "\(entry["id"] as? String ?? "")|\(time)",
@@ -198,12 +206,12 @@ extension OpenCodeAdapter {
             """, [conversation ?? ""])
         var found: [ConversationUsage] = []
         for row in rows {
-            guard let session = row[0], let id = row[2], let created = row[3].flatMap(Double.init) else { continue }
-            func count(_ column: Int) -> Int { row[column].flatMap(Int.init) ?? 0 }
+            guard let session = row[0], let id = row[2], let date = date(milliseconds: row[3].flatMap(Double.init)) else { continue }
+            func count(_ column: Int) -> Int { tokens(row[column].flatMap(Int.init)) }
             let key = "\(file)#\(session)"
             if found.last?.key != key { found.append(ConversationUsage(key: key, isHelper: row[1] == "1", requests: [])) }
             found[found.count - 1].requests.append(TokenEvent(
-                id: id, date: Date(timeIntervalSince1970: created / 1000), model: row[4] ?? "unknown",
+                id: id, date: date, model: row[4] ?? "unknown",
                 count: TokenCount(input: count(5), cacheWrite: count(6), cacheRead: count(7), output: count(8) + count(9))))
         }
         return found
