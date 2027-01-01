@@ -111,6 +111,8 @@ final class AppState: ObservableObject {
             guard agentEnvironment?.isInstalled(.claude) == true else { return }
             identityFailures = 0
             identityPausedUntil = .distantPast
+            guard oldValue?.isInstalled(.claude) != true else { return }
+            for id in terminalSessions.keys { refreshClaudeIdentities(for: id) }
         }
     }
     var environmentLoad: Task<AgentEnvironment, Never>?

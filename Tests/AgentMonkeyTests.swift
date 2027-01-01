@@ -408,6 +408,8 @@ private final class Monkey {
     /// says it is on.
     private func compareWithAgents(_ clock: Heartbeat) async throws {
         action = "a pause"
+        // What happened while Claude was not found has to be caught up with.
+        state.agentEnvironment = everything
         var details: [UUID: String] = [:]
         func strays() -> [String] {
             details = [:]
@@ -574,6 +576,8 @@ private final class Monkey {
             replace(type, "beginWithCompletionHandler:", with: { _, _ in } as @convention(block) (AnyObject, AnyObject) -> Void)
             replace(type, "runModal", with: { _ in 0 } as @convention(block) (AnyObject) -> Int)
         }
+        // Escape in a text field shows a list of words and waits for a key.
+        replace(NSTextView.self, "complete:", with: { _, _ in } as @convention(block) (AnyObject, AnyObject?) -> Void)
         replace(NSAlert.self, "runModal", with: { _ in 0 } as @convention(block) (AnyObject) -> Int)
     }
 

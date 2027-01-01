@@ -242,9 +242,11 @@ struct MonkeyFindingsTests {
     }
 
     /// Canopy stops asking Claude after three failures. When Claude is found
-    /// again, for example after "Try again", it has to ask.
+    /// again, for example after "Try again", it asks at once.
     @Test func asksAgainOnceClaudeIsFound() async throws {
-        let (state, tab, _) = claudeTab()
+        let (state, tab, terminal) = claudeTab()
+        // Nothing else may ask in the meantime.
+        terminal.onOutputSettled = nil
         var asked = 0
         state.fetchClaudeAgents = { asked += 1; return nil }
         func ask(upTo count: Int) async throws {
@@ -258,8 +260,9 @@ struct MonkeyFindingsTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(asked == 3)
         state.agentEnvironment = AgentEnvironment(home: "/nowhere", executables: [.claude: "/bin/claude"])
-        try await ask(upTo: 4)
-        // One more if a second request came in before the first had run.
+        // By itself: a `/clear` in the meantime went unnoticed, and the next
+        // Return can be far away.
+        try await wait { asked >= 4 }
         #expect(asked >= 4)
     }
 }
