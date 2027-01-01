@@ -320,7 +320,7 @@ The Prompt Library lets you save prompts you use repeatedly and fire them at any
 
 **Sending a prompt:**
 
-Right-click a session → **Send Prompt**. The submenu shows your starred prompts at the top for quick access. **Browse All…** opens a searchable picker over the full library — type a few letters to filter by title or content, click to send.
+Right-click a session → **Send Prompt**. The submenu shows your starred prompts at the top for quick access. **Browse All…** opens a searchable picker over the full library — type a few letters to filter by title or content, click to send. A prompt is sent only when an agent is in front and reports its status (Claude Code 2.1.295 or later, and not inside `tmux`): a shell would run it as commands.
 
 **Managing prompts** (`Cmd+,` → **Prompt Library** tab):
 

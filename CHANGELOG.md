@@ -58,8 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Canopy no longer stops working in the background.** With about as many git
   commands running at once as the Mac has processor cores, they waited for each
   other for good: no git status, no new worktree, until Canopy was restarted.
-- A saved prompt is sent only to an agent. In a tab where only the shell was
-  left, the shell ran it as commands.
+- A saved prompt is sent only to an agent. In a tab where a shell was in front,
+  the shell ran it as commands. Needs Claude Code 2.1.295 or later.
 - Opening a worktree no longer resumes a Claude conversation that is still
   running somewhere else. Two at once damage it.
 - Opening a tab while `git` or `claude` was running could leave Canopy waiting

@@ -22,45 +22,79 @@ struct MonkeyFindingsTests {
         return (state, session.id, terminal)
     }
 
-    /// A saved prompt is for an agent. With only the shell there, it must not
-    /// be run as commands.
-    @Test func aPromptIsNotRunByTheShell() async throws {
+    /// A tab whose branch is a command, with only the shell in it. `agent` is a
+    /// script that says it is Codex and then does what it is told here.
+    private func promptTab(agent script: String, _ body: (AppState, SessionInfo, TerminalSession, String) async throws -> Void) async throws {
         let folder = NSTemporaryDirectory() + "canopy-prompt-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: folder) }
+        try "printf '\\033]7501;state=idle:app=codex\\033\\\\'\n\(script)\n".write(toFile: folder + "/agent", atomically: true, encoding: .utf8)
         let state = isolatedAppState()
-        let session = SessionInfo(name: "s", workingDirectory: folder, branchName: "x;>RUN", agent: .codex)
+        let session = SessionInfo(name: "s", workingDirectory: folder, branchName: "x;>RUN;", agent: .codex)
         state.sessions = [session]
         let terminal = state.terminalSession(for: session)
         terminal.environment = { ["HOME=\(folder)", "TERM=xterm-256color", "PATH=/usr/bin:/bin"] }
         terminal.start(frame: CGRect(x: 0, y: 0, width: 600, height: 300)).bellStyle = .none
         defer { state.stopAllSessions() }
-        for _ in 0..<200 where terminal.foreground() != .shell { try await Task.sleep(for: .milliseconds(20)) }
+        try await wait { terminal.foreground() == .shell }
         try await Task.sleep(for: .milliseconds(300))
-        state.sendPrompt(SavedPrompt(title: "t", body: "Review the branch {{branch}}"), to: session)
-        try await Task.sleep(for: .seconds(1))
-        #expect(!FileManager.default.fileExists(atPath: folder + "/RUN"))
-        #expect(state.stateProblem?.contains("prompt was not sent") == true)
+        try await body(state, session, terminal, folder)
+    }
 
-        // Said next to what was already there, and only once.
-        state.stateProblem = "Canopy could not save your tabs."
-        state.sendPrompt(SavedPrompt(title: "t", body: "x"), to: session)
-        state.sendPrompt(SavedPrompt(title: "t", body: "x"), to: session)
-        #expect(state.stateProblem?.components(separatedBy: "\n").count == 2)
-        #expect(state.stateProblem?.hasPrefix("Canopy could not save your tabs.") == true)
+    private func wait(until isTrue: () -> Bool) async throws {
+        for _ in 0..<250 where !isTrue() { try await Task.sleep(for: .milliseconds(20)) }
+    }
 
-        // With a program in front it goes there.
-        terminal.sendCommand("cat > got")
-        for _ in 0..<200 where terminal.foreground() == .shell { try await Task.sleep(for: .milliseconds(20)) }
-        state.stateProblem = nil
-        state.sendPrompt(SavedPrompt(title: "t", body: "Review the branch {{branch}}"), to: session)
-        var got = ""
-        for _ in 0..<200 where got.isEmpty {
-            try await Task.sleep(for: .milliseconds(20))
-            got = (try? String(contentsOfFile: folder + "/got", encoding: .utf8)) ?? ""
+    private let prompt = SavedPrompt(title: "t", body: "Review the branch {{branch}}")
+
+    /// A saved prompt is for an agent. A shell must not run it as commands,
+    /// whether it is the tab's own or one started in it.
+    @Test(arguments: [nil, "sh", "sh -c 'sh; true'"]) func aPromptIsNotRunByAShell(other: String?) async throws {
+        try await promptTab(agent: "") { state, session, terminal, folder in
+            if let other {
+                terminal.sendCommand(other)
+                try await wait { terminal.foreground() != .shell }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            state.sendPrompt(prompt, to: session)
+            try await Task.sleep(for: .seconds(1))
+            #expect(!FileManager.default.fileExists(atPath: folder + "/RUN"))
+            #expect(state.stateProblem?.contains("prompt was not sent") == true)
+
+            // Said next to what was already there, and only once.
+            state.stateProblem = "Canopy could not save your tabs."
+            state.sendPrompt(prompt, to: session)
+            state.sendPrompt(prompt, to: session)
+            #expect(state.stateProblem?.components(separatedBy: "\n").count == 2)
+            #expect(state.stateProblem?.hasPrefix("Canopy could not save your tabs.") == true)
         }
-        #expect(got == "Review the branch x;>RUN\n")
-        #expect(state.stateProblem == nil)
+    }
+
+    @Test func aPromptGoesToTheAgentInFront() async throws {
+        try await promptTab(agent: "exec cat > got") { state, session, terminal, folder in
+            terminal.sendCommand("sh agent")
+            try await wait { terminal.agentInFront == "codex" }
+            state.sendPrompt(prompt, to: session)
+            func got() -> String { (try? String(contentsOfFile: folder + "/got", encoding: .utf8)) ?? "" }
+            try await wait { !got().isEmpty }
+            #expect(got() == "Review the branch x;>RUN;\n")
+            #expect(state.stateProblem == nil)
+        }
+    }
+
+    /// Return follows the text by 300 ms. An agent that quits in between leaves
+    /// the rest of the text to the shell, which must not get the Return.
+    @Test func theReturnOfAPromptDoesNotGoToTheShell() async throws {
+        try await promptTab(agent: "stty -icanon; dd bs=1 count=1 > /dev/null 2>&1") { state, session, terminal, folder in
+            terminal.sendCommand("sh agent")
+            try await wait { terminal.agentInFront == "codex" }
+            try await Task.sleep(for: .milliseconds(200))
+            state.sendPrompt(prompt, to: session)
+            try await wait { terminal.foreground() == .shell }
+            try await Task.sleep(for: .seconds(1))
+            #expect(terminal.foreground() == .shell)
+            #expect(!FileManager.default.fileExists(atPath: folder + "/RUN"))
+        }
     }
 
     // MARK: - Two in one folder

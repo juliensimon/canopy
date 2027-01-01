@@ -217,7 +217,8 @@ final class TerminalSession: ObservableObject {
         view.send(Array(text.utf8))
     }
 
-    func sendCommand(_ command: String) {
+    /// - Parameter reader: no Return if something else reads the terminal by then.
+    func sendCommand(_ command: String, onlyTo reader: TerminalForeground? = nil) {
         guard let view = terminalView else { return }
         let fd = view.process.childfd
         guard fd >= 0 else { return }
@@ -230,7 +231,7 @@ final class TerminalSession: ObservableObject {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
             // Re-check the view is still alive and on the same fd before writing Enter.
-            guard terminalView?.process.childfd == fd else { return }
+            guard terminalView?.process.childfd == fd, reader == nil || reader == foreground() else { return }
             noteReturnPressed()
             writeAll(fd: fd, bytes: [0x0D])
         }

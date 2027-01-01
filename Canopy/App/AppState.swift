@@ -1152,10 +1152,12 @@ final class AppState: ObservableObject {
     }
 
     func sendPrompt(_ prompt: SavedPrompt, to session: SessionInfo) {
-        // The shell would run it as commands, and a branch name that someone
-        // else chose can be in it.
-        guard let terminal = terminalSessions[session.id], case .program = terminal.foreground() else {
-            report("No agent is running in “\(session.name)”, so the prompt was not sent.")
+        // A shell would run it as commands, and a branch name that someone else
+        // chose can be in it. So only to a program that says it is an agent: the
+        // tab's shell is not the only one, there is also `ssh` or `sudo -s`.
+        guard let terminal = terminalSessions[session.id], terminal.agentInFront != nil else {
+            let needs = session.agent == .claude ? " Claude Code says so from version 2.1.295." : ""
+            report("No agent says it is running in “\(session.name)”, so the prompt was not sent.\(needs)")
             return
         }
         let project = projects.first(where: { $0.id == session.projectId })
@@ -1166,7 +1168,7 @@ final class AppState: ObservableObject {
             projectName: project?.name,
             dir: dir
         )
-        terminal.sendCommand(resolved)
+        terminal.sendCommand(resolved, onlyTo: terminal.foreground())
     }
 
     /// Finds a live session whose worktree is the same on-disk location as
