@@ -19,7 +19,7 @@ struct ConversationTests {
         defer { try? fm.removeItem(atPath: dir) }
         let state = AppState(configDir: dir + "/config")
         state.agentEnvironment = AgentEnvironment(home: dir)
-        state.openFiles = { _ in [] }
+        state.openFiles = { _, _ in [] }
         state.fetchClaudeAgents = { nil }
         // A finished turn raises one, and macOS has no notifications in a test.
         state.postSessionNotification = { _, _, _, _ in }
@@ -85,6 +85,87 @@ struct ConversationTests {
         #expect(try await wait { OpenFiles.paths(inGroup: pid).contains(file) })
         #expect(!OpenFiles.paths(inGroup: getpgrp()).contains(file))
         #expect(OpenFiles.paths(inGroup: 0).isEmpty)
+    }
+
+    /// Vibe's server holds the lock. It is started by Vibe, in a group of its
+    /// own. What the server starts in turn is the work, which can be anything.
+    @Test func listsFilesHeldByAChildButNotByItsChildren() async throws {
+        let base = SandboxBackend.realResolvedPath(NSTemporaryDirectory()) + "/canopy-held-\(UUID().uuidString)"
+        let (child, grandchild) = (base + "-child", base + "-grandchild")
+        for file in [child, grandchild] { fm.createFile(atPath: file, contents: nil) }
+        defer { for file in [child, grandchild] { try? fm.removeItem(atPath: file) } }
+
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // `set -m` gives what runs in the background a group of its own.
+        parent.arguments = ["-c", "set -m; (exec 3<'\(child)'; (exec 4<'\(grandchild)'; sleep 20; :) & wait) & echo $!; wait"]
+        let output = Pipe()
+        parent.standardOutput = output
+        try parent.run()
+        var line = Data()
+        while !line.contains(0x0A) { line.append(output.fileHandleForReading.availableData) }
+        let server = try #require(pid_t(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .newlines)))
+        defer { kill(-server, SIGKILL); parent.terminate() }
+        #expect(getpgid(server) == server)
+
+        // The test's own group is the parent's.
+        #expect(try await wait { OpenFiles.paths(inGroup: server).contains(grandchild) })
+        let group = getpgid(parent.processIdentifier)
+        #expect(!OpenFiles.paths(inGroup: group).contains(child))
+        let found = OpenFiles.paths(inGroup: group, andChildren: true)
+        #expect(found.contains(child))
+        #expect(!found.contains(grandchild))
+    }
+
+    /// Codex runs commands itself, and one of them can be another Codex.
+    @Test func onlyVibeIsLookedForInItsChildren() async throws {
+        try await withState { state, dir in
+            state.openFiles = { _, andChildren in
+                andChildren ? [self.rollout("12-00-00", self.b), "/h/active/\(self.b).lock"] : []
+            }
+            let (vibe, _) = try self.tab(state, .vibe, self.a, dir)
+            state.refreshConversation(for: vibe)
+            #expect(self.id(state, vibe) == self.b)
+            state.sessions.removeAll()
+            let (codex, _) = try self.tab(state, .codex, self.a, dir)
+            state.refreshConversation(for: codex)
+            #expect(self.id(state, codex) == self.a)
+        }
+    }
+
+    /// OpenCode never says that it is done: its work just stops.
+    @Test func openCodeIsDoneWhenItsWorkStops() async throws {
+        try await withState { state, dir in
+            let (_, terminal) = try self.tab(state, .opencode, nil, dir)
+            let id = "ses_BBBBBBBBBBBBBBBBBBBBBBBBBB"
+            self.report(terminal, "state=working:app=opencode")
+            self.report(terminal, "state=working:id=\(id):app=opencode")
+            self.report(terminal, "state=clear:id=\(id)")
+            #expect(terminal.activity == .working)
+            self.report(terminal, "state=idle:app=opencode")
+            #expect(terminal.activity == .justFinished)
+            self.report(terminal, "state=idle:app=opencode")
+            #expect(terminal.activity == .justFinished, "said twice, and still news")
+
+            // A refused permission ends the turn too, and you were there.
+            self.report(terminal, "state=working:app=opencode")
+            self.report(terminal, "state=blocked:kind=permission:app=opencode")
+            self.report(terminal, "state=idle:app=opencode")
+            #expect(terminal.activity == .idle)
+        }
+    }
+
+    /// Claude does say so. Going quiet means that it was interrupted.
+    @Test func othersAreNotDoneWhenTheirWorkStops() async throws {
+        try await withState { state, dir in
+            for kind in AgentKind.all where kind != .opencode {
+                let (_, terminal) = try self.tab(state, kind, nil, dir)
+                let app = try #require(Agents.adapter(for: kind)).reportedName
+                self.report(terminal, "state=working:app=\(app)")
+                self.report(terminal, "state=idle:app=\(app)")
+                #expect(terminal.activity == .idle)
+            }
+        }
     }
 
     @Test func codexTakesTheNewestOpenFile() {
@@ -193,7 +274,7 @@ struct ConversationTests {
     /// The user left Codex and started Vibe, or `codex`, in a tab for another.
     @Test func anotherAgentsConversationIsNotAdopted() async throws {
         try await withState { state, dir in
-            state.openFiles = { _ in [self.rollout("12-00-00", self.b), "/h/active/\(self.b).lock"] }
+            state.openFiles = { _, _ in [self.rollout("12-00-00", self.b), "/h/active/\(self.b).lock"] }
             for (agent, app) in [(AgentKind.codex, "vibe"), (.vibe, "codex")] {
                 let (tab, _) = try self.tab(state, agent, self.a, dir, says: app)
                 state.refreshConversation(for: tab)
@@ -212,7 +293,7 @@ struct ConversationTests {
     /// Nobody has said who they are, or they have left.
     @Test func onlyAnAgentInFrontIsFollowed() async throws {
         try await withState { state, dir in
-            state.openFiles = { _ in [self.rollout("12-00-00", self.b)] }
+            state.openFiles = { _, _ in [self.rollout("12-00-00", self.b)] }
             let (tab, terminal) = try self.tab(state, .codex, self.a, dir)
             terminal.foreground = { .program(78) }
             state.refreshConversation(for: tab)
@@ -229,7 +310,7 @@ struct ConversationTests {
     @Test func neverTakesAnIdAnotherTabHolds() async throws {
         try await withState { state, dir in
             let open = "ses_BBBBBBBBBBBBBBBBBBBBBBBBBB"
-            state.openFiles = { _ in [self.rollout("12-00-00", self.b), "/h/active/\(self.b).lock"] }
+            state.openFiles = { _, _ in [self.rollout("12-00-00", self.b), "/h/active/\(self.b).lock"] }
             // However the other tab spells it.
             state.sessions = [
                 SessionInfo(name: "x", workingDirectory: "/", agentSessionId: self.b.uppercased()),
@@ -333,7 +414,7 @@ struct ConversationTests {
             self.report(terminal, "state=idle:app=codex")
             try await Task.sleep(for: .milliseconds(200))
             self.report(terminal, "state=working:app=codex")
-            state.openFiles = { _ in [self.rollout("12-00-00", self.a)] }
+            state.openFiles = { _, _ in [self.rollout("12-00-00", self.a)] }
             self.report(terminal, "state=done:app=codex")
             #expect(try await self.wait { self.id(state, tab) == self.a })
         }

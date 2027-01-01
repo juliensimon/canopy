@@ -21,7 +21,7 @@ extension AppState {
               case .program(let group) = terminal.foreground() else { return }
 
         let found = terminal.reportedConversationId
-            ?? agent.conversationId(openFiles: openFiles(group))
+            ?? agent.conversationId(openFiles: openFiles(group, agent.hasServer))
             ?? newConversation(of: session, agent: agent, since: terminal.openedAt)
         guard let found, agent.isValidId(found), !isSame(found, session.agentSessionId),
               !isHeld(found, besides: sessionId) else { return }

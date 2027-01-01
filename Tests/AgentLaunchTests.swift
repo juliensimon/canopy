@@ -50,7 +50,7 @@ struct AgentLaunchTests {
 
     @Test(arguments: [
         ("claude", "claude --session-id ID --x", "claude --resume ID --x"),
-        ("codex", "codex --x", "codex resume ID --x"),
+        ("codex", "codex --no-daemon --x", "codex resume ID --no-daemon --x"),
         ("vibe", "vibe --x --session-id ID", "vibe --x --resume ID"),
         ("pi", "pi --x --session-id ID", "pi --x --session-id ID"),
         ("opencode", "opencode --standalone --x --session ID", "opencode --standalone --x --session ID"),
@@ -61,6 +61,14 @@ struct AgentLaunchTests {
         #expect(agent.command(launcher: agent.executable, flags: "--x", conversation: .new(id: newId)) == new)
         #expect(agent.command(launcher: agent.executable, flags: "--x", conversation: .resume(id: "ID")) == resume)
         #expect(!agent.command(launcher: agent.executable, flags: "  ", conversation: .resume(id: "ID")).contains("  "))
+    }
+
+    /// Codex refuses a flag given twice. A server someone chose is theirs.
+    @Test(arguments: ["--search --no-daemon", "--remote unix:///tmp/s", "--remote=ws://host:1"])
+    func codexServerFlagsAreLeftAlone(flags: String) {
+        let codex = CodexAdapter()
+        #expect(codex.command(launcher: "codex", flags: flags, conversation: .new(id: nil)) == "codex \(flags)")
+        #expect(codex.command(launcher: "codex", flags: flags, conversation: .resume(id: "ID")) == "codex resume ID \(flags)")
     }
 
     @Test func everyAgentHasAnAdapter() {
@@ -114,7 +122,7 @@ struct AgentLaunchTests {
         try await withState { state, dir in
             try write(dir + "/.codex/sessions/2026/12/01/rollout-2026-12-01T12-56-44-\(id).jsonl.zst")
             let session = SessionInfo(name: "s", workingDirectory: dir + "/work", agent: .codex, agentSessionId: id)
-            #expect(command(state.launchPlan(for: session)) == "codex resume \(id)")
+            #expect(command(state.launchPlan(for: session)) == "codex resume \(id) --no-daemon")
         }
     }
 

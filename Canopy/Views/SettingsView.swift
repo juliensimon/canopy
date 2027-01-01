@@ -233,7 +233,7 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                             Toggle("Notify when sessions need input", isOn: $notifyOnNeedsInput)
-                            Text("Show a notification when Claude blocks on a permission prompt. Also fires while Canopy is in front, since the blocked session is usually not the tab you are looking at. Needs a backend that runs Claude on the host: Off or Claude sandbox.")
+                            Text("Show a notification when an agent blocks on a permission prompt. Also fires while Canopy is in front, since the blocked session is usually not the tab you are looking at. For Claude, needs version 2.1.295 or later.")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }

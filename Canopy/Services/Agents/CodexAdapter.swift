@@ -49,10 +49,17 @@ struct CodexAdapter: AgentAdapter {
         return source != "user"
     }
 
+    /// Without `--no-daemon`, one server in the background does the work of every
+    /// Codex window. It has all their conversations open, goes on after the tab
+    /// is closed, and would be outside a tab's sandbox.
     func command(launcher: String, flags: String, conversation: Conversation) -> String {
-        switch conversation {
-        case .new: line(launcher, flags)
-        case .resume(let id): line(launcher, "resume \(id)", flags)
+        let hasChoice = flags.split(whereSeparator: \.isWhitespace).contains {
+            $0 == "--no-daemon" || $0 == "--remote" || $0.hasPrefix("--remote=")
+        }
+        let server = hasChoice ? nil : "--no-daemon"
+        return switch conversation {
+        case .new: line(launcher, server, flags)
+        case .resume(let id): line(launcher, "resume \(id)", server, flags)
         }
     }
 }

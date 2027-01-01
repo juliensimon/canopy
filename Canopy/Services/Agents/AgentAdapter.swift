@@ -21,6 +21,8 @@ protocol AgentAdapter: Sendable {
     /// Nil when it does not matter, because the agent creates a missing
     /// conversation under the id it is given.
     func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool?
+    /// Whether a program it starts has those files open in its place.
+    var hasServer: Bool { get }
     /// The conversation an agent is on, from the files it has open.
     func conversationId(openFiles: [String]) -> String?
     /// Conversations started in `folder` after `start`, and after `current` was
@@ -54,6 +56,7 @@ enum Conversation: Equatable, Sendable {
 
 extension AgentAdapter {
     var reportedName: String { kind.rawValue }
+    var hasServer: Bool { false }
     func conversationId(openFiles: [String]) -> String? { nil }
     func newConversationIds(
         folder: String, after current: String?, since start: Date, in environment: AgentEnvironment

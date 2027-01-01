@@ -68,6 +68,13 @@ struct TerminalSessionTests {
         #expect(env.contains("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"))
     }
 
+    /// Vibe is trying out one server for all its windows. Which conversation
+    /// belongs to which tab could then not be told.
+    @Test @MainActor func everyVibeKeepsAServerOfItsOwn() {
+        let env = TerminalSession(id: UUID(), workingDirectory: "/tmp").buildEnvironment()
+        #expect(env.contains("VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0"))
+    }
+
     /// Scrollback mode keeps mouse reporting off so plain click-drag selects
     /// text. Fullscreen mode (alt screen) enables it because Claude Code's
     /// fullscreen UI is mouse-driven — clickable menus, Cmd+click links (#42).

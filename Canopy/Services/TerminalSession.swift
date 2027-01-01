@@ -218,12 +218,12 @@ final class TerminalSession: ObservableObject {
         guard fd >= 0 else { return }
         let bytes = Array(command.utf8)
         guard !bytes.isEmpty else { return }
-        // Write text first, then Enter after a delay so Claude Code's event loop
-        // reads them as two separate read() batches. If they arrive together the
-        // \r is treated as a soft newline (Shift+Enter) rather than submit.
+        // Write text first, then Enter after a delay. An agent takes an Enter that
+        // arrives with text, or within 120 ms of it in Codex, for part of a
+        // paste: it adds a line instead of submitting.
         writeAll(fd: fd, bytes: bytes)
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: .milliseconds(300))
             // Re-check the view is still alive and on the same fd before writing Enter.
             guard terminalView?.process.childfd == fd else { return }
             noteReturnPressed()
@@ -388,7 +388,7 @@ final class TerminalSession: ObservableObject {
 
     /// Applies one OSC 7501 message and returns the reply to send, if any.
     func handleStatusPayload(_ payload: ArraySlice<UInt8>) -> String? {
-        guard let report = AgentStatusReport.parse(payload) else { return nil }
+        guard var report = AgentStatusReport.parse(payload) else { return nil }
         if report == .query { return "\u{1b}]7501;?\u{1b}\\" }
 
         // A program's last words can be read after the shell is back in front.
@@ -399,6 +399,12 @@ final class TerminalSession: ObservableObject {
             reporter = front
             reportedName = nil
             reportedConversationId = nil
+        }
+
+        // OpenCode never says "done". Its work just stops.
+        if case .update(id: "", let status) = report, status.state == .idle,
+           status.app == OpenCodeAdapter().reportedName, [.working, .done].contains(agentStatus?.state) {
+            report = .update(id: "", AgentStatus(state: .done, reason: nil, message: nil, app: status.app))
         }
 
         agentIsLeaving = report == .clear(id: "")
@@ -563,6 +569,9 @@ final class TerminalSession: ObservableObject {
         if disableAltScreen {
             env.append("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1")
         }
+        // One server for all its windows would hide which conversation is in
+        // which tab, and would be outside a tab's sandbox.
+        env.append("VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0")
         return env
     }
 

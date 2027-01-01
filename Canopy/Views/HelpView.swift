@@ -24,9 +24,9 @@ struct HelpView: View {
                 // Why Canopy
                 section("Why Canopy?") {
                     Text("""
-                    When working with Claude Code, you often want to run multiple tasks in parallel — a feature branch, a bug fix, and a refactor, all at the same time. But each Claude session needs its own working directory to avoid conflicts.
+                    When working with coding agents, you often want to run multiple tasks in parallel — a feature branch, a bug fix, and a refactor, all at the same time. But each session needs its own working directory to avoid conflicts.
 
-                    Canopy manages this with **git worktrees**: lightweight checkouts of the same repo at different paths, each with its own branch. Claude Code runs in each worktree independently, and Canopy keeps them organized.
+                    Canopy manages this with **git worktrees**: lightweight checkouts of the same repo at different paths, each with its own branch. An agent runs in each worktree independently, and Canopy keeps them organized.
                     """)
                 }
 
@@ -45,7 +45,7 @@ struct HelpView: View {
                         steps: [
                             "Click your project in the sidebar to see the project overview",
                             "Find the worktree and click \"Open\"",
-                            "Canopy adopts that worktree's existing Claude conversation and resumes it — sessions it created keep the ID they were assigned",
+                            "With Claude, Canopy goes on with that worktree's latest conversation. Other agents start a new one",
                         ]
                     )
                     workflow(
@@ -74,7 +74,7 @@ struct HelpView: View {
                     concept("Text selection",
                             "Hold ⌥ Option while dragging to select text when Claude Code is running. Claude uses mouse reporting which hijacks normal selection — Option bypasses it.")
                     concept("Show transcript",
-                            "Right-click a session → Show Transcript… for a scrollable read-only view of the conversation. When Claude Code is running, Canopy reads the structured JSONL session log and renders user/assistant turns with markdown formatting — much cleaner than the raw terminal output. Falls back to the raw 500 KB capture for plain (non-Claude) sessions. The footer's Copy button (⌘⇧C) puts the formatted markdown on your clipboard.")
+                            "Right-click a session → Show Transcript… for a scrollable read-only view of the conversation. Canopy reads what the agent saved and renders user/assistant turns with markdown formatting — much cleaner than the raw terminal output. Without a saved conversation it shows the last 500 KB of the terminal. The footer's Copy button (⌘⇧C) puts the formatted markdown on your clipboard.")
                     concept("Why the live terminal doesn't scroll with NO_FLICKER",
                             "CLAUDE_CODE_NO_FLICKER=1 switches Claude Code into the alternate screen buffer (DECSET 1049), which has no scrollback by terminal protocol design. The live viewport intentionally can't scroll back through past conversation in that mode — use Show Transcript to read history, or Cmd+F to search.")
                 }
@@ -88,13 +88,13 @@ struct HelpView: View {
                     concept("Plain Session",
                             "A terminal in any directory, not tied to a project or worktree. Good for one-off tasks.")
                     concept("Activity Dot",
-                            "Green pulsing = working. Amber with a raised hand = blocked waiting on you, usually a permission prompt. Blue check = just finished. Gray = idle. The amber state comes from Claude Code itself, so it needs a backend that runs Claude on the host (Off or Claude sandbox); otherwise the dot falls back to output-versus-silence.")
+                            "Green pulsing = working. Amber with a raised hand = blocked waiting on you, usually a permission prompt. Blue check = just finished. Gray = idle. This comes from the agent itself, through the terminal. For a program that reports nothing, the dot goes by output and silence.")
                     concept("Agents",
                             "A session runs Claude, Codex, Vibe, Pi or OpenCode. Choose the default in Settings → Agents, another one per project, or per session in the New Worktree Session sheet. To open an existing worktree with another agent, use the arrow next to Open. Canopy does not install agents: one that is missing is shown with the command that installs it.")
                     concept("Starting the Agent",
                             "New sessions start their agent with its configured flags. Turn this off in Settings → Agents, or per project, to get only a shell.")
                     concept("Session Resume",
-                            "A tab stays on its own conversation. Canopy gives a new one its ID where the agent allows that, follows it when you start another with /clear or /new, and resumes that exact one afterwards. Opening a worktree that already has history adopts the most recent conversation instead.")
+                            "A tab stays on its own conversation. Canopy gives a new one its ID where the agent allows that, follows it when you start another with /clear or /new, and resumes that exact one afterwards. Opening a worktree that already has history goes on with Claude's most recent conversation there. Codex runs without its shared background server, so closing a tab really ends its work.")
                     concept("Per-Session Flags",
                             "The New Worktree Session sheet has a flags field for the chosen agent. Any flag of its command works, such as --model, --effort or --permission-mode for Claude. It overrides the project and global flags for that session only, so you can run one branch on a different model without touching its siblings. Leave it empty to inherit.")
                     concept("Session Info",
@@ -114,10 +114,10 @@ struct HelpView: View {
                 // Config
                 section("Configuration") {
                     Text("""
-                    **Settings** are stored at `~/.config/canopy/settings.json`
-                    **Projects** are stored at `~/.config/canopy/projects.json`
+                    **Settings** are stored at `~/.config/canopy/v2/settings.json`
+                    **Projects** are stored at `~/.config/canopy/v2/projects.json`
 
-                    Per-project Claude settings (auto-start, flags) override the global defaults. Edit a project to configure these.
+                    Per-project agent settings (which one, automatic start, flags) override the global defaults. Edit a project to configure these.
 
                     Worktrees are created at `../canopy-worktrees/<project>/` by default, as siblings of your repo directory.
                     """)

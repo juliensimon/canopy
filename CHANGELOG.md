@@ -24,10 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Tokens are counted one way everywhere. Each request counts once, subagents
-  included, and what is re-read from the cache is shown apart. Claude Code
-  writes a request several times and Activity added those up, so its numbers
-  were too high. Session Info counts the whole conversation, for any agent.
-- Session status now comes from Claude Code through the terminal, the moment it
+  included, and what is re-read from the cache is shown apart. Session Info
+  counts the whole conversation, for any agent.
+- **Token totals are much lower than in 1.x.** You did not use less. Activity
+  and Session Info added what is re-read from the cache to the total, and that
+  is most of what an agent sends. Claude Code also writes a request several
+  times, and each copy was counted.
+- **Canopy 2.0 keeps its own files**, in `~/.config/canopy/v2/`. It starts from
+  your 1.x projects, tabs, settings and prompts and never changes those files,
+  so an older Canopy still opens with what it had. What you change in 2.0 stays
+  in 2.0.
+- Session status now comes from the agent through the terminal, the moment it
   changes. Canopy no longer runs `claude agents --json` every two seconds; it
   runs it once after a terminal goes quiet, to follow `/clear`.
 - A status counts only while the program that sent it is in front of the
@@ -51,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a tab while `git` or `claude` was running could leave Canopy waiting
   on that command until the tab was closed, which froze the git status or the
   session's conversation id.
-
+- A `/clear` within seconds of starting Claude is followed. The tab stayed on the
+  old conversation, and went back to it after a restart.
 - **Find in terminal**: searching no longer crashes on some Turkish letters.
   Previous goes back instead of forward, Shift-Return too. The list, the counter
   and the highlight are always on the same match, while the agent writes as well,

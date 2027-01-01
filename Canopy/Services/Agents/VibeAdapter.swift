@@ -16,6 +16,9 @@ struct VibeAdapter: AgentAdapter {
         (environment.folder(.vibe) as NSString).appendingPathComponent("logs/session/unified/\(id.lowercased())")
     }
 
+    /// `vibe-app-server`, one for each Vibe. See `buildEnvironment` for that.
+    var hasServer: Bool { true }
+
     /// It locks the conversation it is on: `logs/session/active/<id>.lock`.
     func conversationId(openFiles: [String]) -> String? {
         let locked = Set(openFiles.filter { $0.contains("/active/") && $0.hasSuffix(".lock") }

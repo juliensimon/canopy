@@ -247,6 +247,43 @@ struct AgentReconciliationTests {
         #expect(state.sessions[0].agentSessionId == afterClear)
     }
 
+    /// Cleared before Canopy had asked once. Nothing recorded which process is
+    /// the tab's, and without that it would stay on the old conversation for
+    /// good. The one in front of the terminal is this tab's.
+    @Test func followsAClearThatCameBeforeTheFirstLook() throws {
+        let state = makeState()
+        let session = addSession(to: state, dir: "/tmp/wt-early", agentSessionId: UUID().uuidString)
+        let terminal = try #require(state.terminalSessions[session.id])
+        terminal.foreground = { .program(4242) }
+        let (startedAt, afterClear, later) = (Date().addingTimeInterval(60), UUID().uuidString, UUID().uuidString)
+
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: afterClear, startedAt: startedAt, pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == afterClear)
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: later, startedAt: startedAt, pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == later)
+
+        // Left behind by one that is gone, and whose number is in use again.
+        terminal.adoptedClaudeProcess = nil
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", startedAt: Date().addingTimeInterval(-600), pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == later)
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: later, startedAt: startedAt, pid: 4242)])
+
+        // Another one, started by hand once the tab's own was known.
+        terminal.foreground = { .program(4343) }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", startedAt: startedAt, pid: 4343)])
+        #expect(state.sessions[0].agentSessionId == later)
+    }
+
+    /// In a container the numbers are its own, and can be any.
+    @Test func aContainersProcessIsNotTheOneInFront() throws {
+        let state = makeState()
+        let known = UUID().uuidString
+        let session = addSession(to: state, dir: "/tmp/wt-box", backend: .appleContainer, agentSessionId: known)
+        try #require(state.terminalSessions[session.id]).foreground = { .program(4242) }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-box", pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == known)
+    }
+
     /// Ownership is only recorded for a process that started after this tab
     /// did. A claude already running in the worktree when the tab opened is
     /// not ours to follow, even if it happens to report the id we hold.

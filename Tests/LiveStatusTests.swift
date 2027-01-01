@@ -484,6 +484,22 @@ final class LiveStatusTests {
         #expect(session.activity == .idle)
     }
 
+    /// Codex takes a Return that closely follows text for part of a paste, and
+    /// adds a line instead of sending the prompt.
+    @Test func returnDoesNotLookPasted() async throws {
+        try await startShell()
+        defer { session.stop() }
+        session.sendCommand(#"/usr/bin/perl -MTime::HiRes=time -e '$|=1; system("stty raw -echo"); print "rea"."dy"; sysread(STDIN,$a,99); $t=time; sysread(STDIN,$b,9); printf("[%s|%d|%d]", $a, ord($b), (time-$t)*1000); sleep 9'"#)
+        #expect(try await wait(15) { session.getFullText().contains("ready") })
+        session.sendCommand("hello")
+        var gap: Int?
+        #expect(try await wait(15) {
+            gap = session.getFullText().firstMatch(of: #/\[hello\|13\|(\d+)\]/#).flatMap { Int($0.1) }
+            return gap != nil
+        })
+        #expect(try #require(gap) > 150)
+    }
+
     /// Reports that it is blocked, then waits. Redraws when it is resumed, as
     /// agents do, without repeating its status, as Claude does not.
     private let blockedAgent = #"/usr/bin/perl -e '$|=1; $SIG{CONT}=sub{print "back\n"}; print "\e]7501;state=blocked\a"; sleep 1 while 1'"#

@@ -264,28 +264,49 @@ extension OpenCodeAdapter {
     func transcriptStamp(id: String, folder: String, in environment: AgentEnvironment) -> String? {
         let path = Self.database(in: environment)
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        guard let row = try? SQLiteFile(path).rows(
-            "SELECT count(*), max(time_updated) FROM session_message WHERE session_id = ?", [id]).first
-        else { return "unreadable" }
-        return row[1].map { "\(row[0] ?? "")-\($0)" }
+        do {
+            let file = try SQLiteFile(path)
+            func stamp(_ table: String) throws -> String? {
+                let row = try file.rows("SELECT count(*), max(time_updated) FROM \(table) WHERE session_id = ?", [id]).first
+                return row?[1].map { "\(row?[0] ?? "")-\($0)" }
+            }
+            guard let messages = try stamp("session_message") else { return nil }
+            return try Self.savesParts(file) ? "\(messages)/\(stamp("session_part") ?? "")" : messages
+        } catch { return "unreadable" }
+    }
+
+    /// Newer versions have a table for what was said, apart from the messages.
+    private static func savesParts(_ file: SQLiteFile) throws -> Bool {
+        try !file.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'").isEmpty
     }
 
     func transcript(id: String, folder: String, in environment: AgentEnvironment) async throws -> [TranscriptMessage] {
+        func object(_ text: String) -> [String: Any]? {
+            (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        }
         let rows: [[String?]]
+        var partsOf: [String: [[String: Any]]] = [:]
         do {
-            rows = try SQLiteFile(Self.database(in: environment)).rows(
-                "SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq", [id])
+            let file = try SQLiteFile(Self.database(in: environment))
+            // Messages first: what arrives in between belongs to one not listed yet.
+            rows = try file.rows("SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq", [id])
+            if try Self.savesParts(file) {
+                for row in try file.rows("SELECT message_id, data FROM session_part WHERE session_id = ? ORDER BY ordinal", [id]) {
+                    if let message = row[0], let part = row[1].flatMap(object) { partsOf[message, default: []].append(part) }
+                }
+            }
         } catch let failure as SQLiteFile.Failure {
             NSLog("Canopy: cannot read OpenCode's database: %@", failure.message)
             throw UnreadableTranscript.newFormat(self)
         }
         var found = TranscriptBuilder()
         for case let (id?, type?, text?) in rows.map({ ($0[0], $0[1], $0[2]) }) {
-            guard let data = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { continue }
+            guard let data = object(text) else { continue }
             switch type {
             case "user": found.put(id, .user, [.said(data["text"] as? String)])
             case "assistant":
-                let parts = data["content"] as? [[String: Any]] ?? []
+                let inside = data["content"] as? [[String: Any]] ?? []
+                let parts = inside.isEmpty ? partsOf[id] ?? [] : inside
                 found.put(id, .assistant, parts.flatMap { part -> [TranscriptMessage.Block?] in
                     switch part["type"] as? String {
                     case "text": return [.said(part["text"] as? String)]

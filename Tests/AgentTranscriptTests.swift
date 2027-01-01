@@ -168,6 +168,32 @@ struct AgentTranscriptTests {
         }
     }
 
+    /// OpenCode also saves what was said apart from the message it belongs to,
+    /// which then looks empty. One database can have both.
+    @Test func openCodeReadsPartsSavedApart() async throws {
+        try await withAgentHome { home in
+            let sample = try AgentSample(.opencode, in: home)
+            let whole = try await sample.read()
+            let before = sample.stamp()
+            try AgentSample.run("""
+                DROP TABLE IF EXISTS session_part;
+                CREATE TABLE session_part (message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL,
+                    type text NOT NULL, call_id text, time_created integer NOT NULL, time_updated integer NOT NULL,
+                    data text NOT NULL, PRIMARY KEY(message_id, ordinal));
+                INSERT INTO session_part SELECT m.id, m.session_id, p.key, json_extract(p.value, '$.type'), NULL, 1, 1, p.value
+                    FROM session_message m, json_each(m.data, '$.content') p WHERE m.type = 'assistant' ORDER BY p.key DESC;
+                UPDATE session_message SET data = json_set(data, '$.content', json('[]')) WHERE type = 'assistant';
+                """, in: sample.path)
+            #expect(try await sample.read() == whole)
+
+            // Text arrives in its part, and the message stays as it was.
+            let apart = sample.stamp()
+            #expect(apart != before)
+            try AgentSample.run("UPDATE session_part SET time_updated = 2 WHERE ordinal = 0", in: sample.path)
+            #expect(sample.stamp() != apart)
+        }
+    }
+
     /// The sheet reads again when this changes, and only then.
     @Test(arguments: AgentKind.all) func stampChangesWithTheConversation(kind: AgentKind) async throws {
         try await withAgentHome { home in

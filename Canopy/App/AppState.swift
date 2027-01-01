@@ -321,7 +321,7 @@ final class AppState: ObservableObject {
     }
 
     /// Which files a terminal's programs have open. Replaced in tests.
-    var openFiles: (pid_t) -> [String] = OpenFiles.paths(inGroup:)
+    var openFiles: (_ group: pid_t, _ andChildren: Bool) -> [String] = OpenFiles.paths(inGroup:andChildren:)
 
     /// Another agent in front has said so. An old Claude says nothing.
     private func mayBeClaude(_ terminal: TerminalSession?) -> Bool {
@@ -419,6 +419,13 @@ final class AppState: ObservableObject {
             if session.agentSessionId == nil, isOurs,
                backend.reportsToHostAgentRegistry {
                 terminal.adoptedClaudeProcess = agent.processIdentity
+                assignConversationId(agent.sessionId, to: session.id)
+            } else if terminal.adoptedClaudeProcess == nil, isOurs, backend.reportsToHostAgentRegistry,
+                      let process = agent.processIdentity, let pid = pid_t(exactly: process.pid),
+                      terminal.foreground() == .program(pid) {
+                // Cleared before Canopy had asked once. It is in front of this
+                // tab's terminal, so it is this tab's under any id.
+                terminal.adoptedClaudeProcess = process
                 assignConversationId(agent.sessionId, to: session.id)
             } else if session.agentSessionId == agent.sessionId, isOurs,
                       terminal.adoptedClaudeProcess == nil {

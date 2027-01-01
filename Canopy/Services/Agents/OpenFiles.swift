@@ -4,15 +4,22 @@ import Darwin
 /// file of their current conversation open, and say so nowhere else.
 enum OpenFiles {
     /// Asks the system directly, without starting a program.
-    static func paths(inGroup group: pid_t) -> [String] {
+    /// - Parameter andChildren: also what the group's programs started
+    ///   themselves, in whatever group.
+    static func paths(inGroup group: pid_t, andChildren: Bool = false) -> [String] {
         // 0 and 1 would mean "everything" or the system itself.
         guard group > 1 else { return [] }
-        let wanted = proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(group), nil, 0)
+        let members = programs(PROC_PGRP_ONLY, group)
+        let children = andChildren ? members.flatMap { programs(PROC_PPID_ONLY, $0) } : []
+        return Set(members + children).flatMap(paths(of:))
+    }
+
+    private static func programs(_ relation: Int32, _ id: pid_t) -> [pid_t] {
+        let wanted = proc_listpids(UInt32(relation), UInt32(id), nil, 0)
         guard wanted > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(wanted) / MemoryLayout<pid_t>.size + 8)
-        let got = proc_listpids(
-            UInt32(PROC_PGRP_ONLY), UInt32(group), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        return pids.prefix(max(0, Int(got)) / MemoryLayout<pid_t>.size).filter { $0 > 0 }.flatMap(paths(of:))
+        let got = proc_listpids(UInt32(relation), UInt32(id), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return pids.prefix(max(0, Int(got)) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
     }
 
     private static func paths(of pid: pid_t) -> [String] {
