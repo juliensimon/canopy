@@ -20,11 +20,14 @@ struct PiAdapter: AgentAdapter {
         struct Header: Decodable { let id: String; let cwd: String }
         var found: [String] = []
         for file in Self.conversations(in: folder, environment) {
-            // The last line can come just after the report.
-            guard let written = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  written >= turn.lowerBound else { continue }
-            if let current, file.lastPathComponent.hasSuffix("_\(current).jsonl") { return [] }
-            guard written <= turn.upperBound.addingTimeInterval(1),
+            guard let written = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { continue }
+            // A report can be read a moment after what was written with it, and
+            // the last line can come just after the last report.
+            if let current, file.lastPathComponent.hasSuffix("_\(current).jsonl") {
+                if written >= turn.lowerBound.addingTimeInterval(-1) { return [] }
+                continue
+            }
+            guard written >= turn.lowerBound, written <= turn.upperBound.addingTimeInterval(1),
                   let first = JSONLines.first(of: file.path),
                   let header = try? JSONDecoder().decode(Header.self, from: first),
                   // Two folders can share a name: `/a/b-c` and `/a-b/c`.

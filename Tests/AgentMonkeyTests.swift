@@ -126,6 +126,7 @@ private final class Monkey {
     // MARK: - Canopy, started
 
     private func prepare() {
+        state.askLoginShell = { [everything] in everything }
         state.agentEnvironment = everything
         state.settings.checkForUpdatesOnLaunch = false
         state.postSessionNotification = { [weak self] _, _, _, _ in self?.notes["notifications", default: 0] += 1 }
@@ -290,7 +291,7 @@ private final class Monkey {
         case "keys": terminal?.send(text: pick(["\r", "\u{3}", "\u{1a}", "fg\r", "\u{1b}", "é", "\u{4}"]))
         case "junk report":
             _ = terminal?.handleStatusPayload(ArraySlice(pick([
-                "?", "", "state=done", "state=clear:id=x", "state=working:app=pi:id=ses_AAAAAAAAAAAAAAAA", "state=blocked:app=codex:id=startup/trust",
+                "?", "", "state=done", "state=clear:id=x", "state=working:app=vibe:id=ses_AAAAAAAAAAAAAAAA", "state=blocked:app=codex:id=startup/trust",
                 "state=idle:app=opencode:id=$(touch PWNED)", "state=working:app=\u{1b}[31m",
             ]).utf8))
         case "close shell": if chance(3) { terminal?.sendCommand("exit") }
@@ -322,8 +323,6 @@ private final class Monkey {
         case "retry":
             guard let session else { break }
             state.retrySession(session.id)
-            // It asks the shell again, here the user's own.
-            state.agentEnvironment = everything
         case "read conversation", "count tokens":
             guard let session, let id = session.agentSessionId, let agent = Agents.adapter(for: session.agent), working < 3 else { break }
             working += 1

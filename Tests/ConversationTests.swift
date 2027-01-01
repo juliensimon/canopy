@@ -232,6 +232,11 @@ struct ConversationTests {
         }
     }
 
+    /// Nobody leaves a conversation and asks something else within a second.
+    private func wasLeft(_ id: String, _ dir: String) throws {
+        try piFile(dir, id, written: Date().addingTimeInterval(-5))
+    }
+
     /// What a tab's Pi does between "working" and "idle".
     private func turn(_ terminal: TerminalSession, _ body: () throws -> Void) async throws {
         try await Task.sleep(for: .milliseconds(30))
@@ -252,6 +257,7 @@ struct ConversationTests {
             state.refreshConversation(for: tab)
             #expect(self.id(state, tab) == self.b)
             // `/resume`, back to one that is older.
+            try self.wasLeft(self.b, dir)
             try await self.turn(terminal) { try self.piFile(dir, self.a) }
             state.refreshConversation(for: tab)
             #expect(self.id(state, tab) == self.a)
@@ -287,6 +293,19 @@ struct ConversationTests {
         }
     }
 
+    /// Pi writes the question at once. A busy Canopy reads "working" later.
+    @Test func piStaysWhenItsTurnIsNoticedLate() async throws {
+        try await withState { state, dir in
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
+            try await self.turn(terminal) {
+                try self.piFile(dir, self.a, written: Date().addingTimeInterval(-0.6))
+                try self.piFile(dir, self.b)
+            }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.a)
+        }
+    }
+
     /// Return on `/help` in one tab, while another tab's first turn after
     /// `/new` is still running. They would end up with each other's.
     @Test func idlePiDoesNotTakeWhatAnotherTabStarted() async throws {
@@ -297,6 +316,7 @@ struct ConversationTests {
             state.refreshConversation(for: second)
             try await self.turn(working) { try self.piFile(dir, self.a) }
             try await self.turn(idle) { try self.piFile(dir, self.b) }
+            try self.wasLeft(self.a, dir)
             try await self.turn(working) {
                 try self.piFile(dir, c)
                 state.refreshConversation(for: second)
