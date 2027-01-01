@@ -132,7 +132,7 @@ struct NotificationServiceTests {
     ])
     @MainActor func reportsBecomeNotifications(
         onFinish: Bool, onNeedsInput: Bool, expected: [String]
-    ) throws {
+    ) async throws {
         _ = NSApplication.shared    // AppState reads NSApp.isActive; false here
         let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
         state.settings.notifyOnFinish = onFinish
@@ -150,8 +150,44 @@ struct NotificationServiceTests {
         for payload in ["state=working", "state=blocked:kind=permission:msg=\(message)",
                         "state=working", "state=error", "state=working", "state=done", "state=idle"] {
             _ = terminal.handleStatusPayload(Array(payload.utf8)[...])
+            try await Task.sleep(for: .milliseconds(400))
         }
 
         #expect(bodies == expected)
+    }
+
+    /// Printing a hostile file can flip a tab thousands of times a second, and
+    /// an approval an agent's own rules answer at once never needed you.
+    @Test @MainActor func aStateThatDoesNotLastNotifiesNobody() async throws {
+        _ = NSApplication.shared
+        let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
+        var bodies: [String] = []
+        state.postSessionNotification = { _, _, _, body in bodies.append(body) }
+        let session = SessionInfo(name: "feature", workingDirectory: "/tmp/wt-flood")
+        state.sessions.append(session)
+        let terminal = state.terminalSession(for: session)
+
+        for _ in 0..<1000 {
+            _ = terminal.handleStatusPayload(Array("state=blocked".utf8)[...])
+            _ = terminal.handleStatusPayload(Array("state=working".utf8)[...])
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(bodies.isEmpty)
+
+        _ = terminal.handleStatusPayload(Array("state=blocked".utf8)[...])
+        for _ in 0..<750 where bodies.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(bodies == ["Waiting for your input"])
+    }
+
+    /// A newer notification replaces the last one for the same session, so an
+    /// answered prompt does not stay behind in Notification Center.
+    @Test func oneNotificationPerSession() {
+        let id = UUID()
+        let content = NotificationService.makeContent(title: "p", subtitle: "s", sessionId: id)
+        #expect(NotificationService.makeRequest(content, sessionId: id).identifier
+            == NotificationService.makeRequest(content, sessionId: id).identifier)
+        #expect(NotificationService.makeRequest(content, sessionId: id).identifier
+            != NotificationService.makeRequest(content, sessionId: UUID()).identifier)
     }
 }

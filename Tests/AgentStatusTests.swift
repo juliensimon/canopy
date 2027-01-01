@@ -42,14 +42,24 @@ struct AgentStatusTests {
         #expect(parse("state=blocked:kind=telepathy") == .update(id: "", status(.blocked)))
     }
 
-    @Test(arguments: ["", "state=", "state=dancing", "app=x", "state=idle:msg=A", "state=idle:id=", "state=idle:id=a b"])
+    @Test(arguments: ["", "state=", "state=dancing", "app=x", "state=idle:id=", "state=idle:id=a b"])
     func malformedReportsAreIgnored(_ payload: String) {
         #expect(parse(payload) == nil)
     }
 
     @Test func oversizedReportsAreIgnored() {
         #expect(parse("state=idle:x=" + String(repeating: "a", count: 4087)) == nil)
-        #expect(parse("state=idle:msg=" + b64(String(repeating: "a", count: 2100))) == nil)
+    }
+
+    /// The state is what turns the tab amber. Losing it because the command
+    /// waiting for approval is long, or was cut in the middle of a character,
+    /// would hide the one thing worth showing.
+    @Test func aBadMessageNeverCostsTheState() {
+        #expect(parse("state=blocked:msg=A") == .update(id: "", status(.blocked)))
+        #expect(parse("state=blocked:msg=" + b64(String(repeating: "a", count: 2100)))
+            == .update(id: "", status(.blocked)))
+        let cut = Data(Array("run \u{e9}".utf8).dropLast()).base64EncodedString()
+        #expect(parse("state=blocked:msg=\(cut)") == .update(id: "", status(.blocked, nil, "run \u{FFFD}")))
     }
 
     /// A reason only means something while blocked.
@@ -70,6 +80,13 @@ struct AgentStatusTests {
         }
         #expect(message.hasPrefix("run [31m evil x"))
         #expect(message.count == 200)
+    }
+
+    /// One letter can carry hundreds of accents and still count as a single
+    /// character, which would paint over everything around it.
+    @Test func stackedAccentsAreCapped() {
+        let shown = AgentStatusReport.displayText("e" + String(repeating: "\u{301}", count: 900))
+        #expect(shown?.unicodeScalars.count == 200)
     }
 
     @Test func blankMessageIsNoMessage() {

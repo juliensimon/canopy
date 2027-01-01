@@ -29,8 +29,8 @@ final class TerminalSession: ObservableObject {
     var onProcessExit: ((UUID) -> Void)?
     /// Called after every change, with `agentStatus` already up to date.
     var onActivityChange: ((UUID, _ old: SessionActivity, _ new: SessionActivity) -> Void)?
-    /// Called once the terminal has been quiet for `settleDelay`, unless the
-    /// agent says it is still working.
+    /// Called once the terminal has been quiet for `settleDelay`, if anything
+    /// since the last call could have started or changed a conversation.
     var onOutputSettled: ((UUID) -> Void)?
     var settleDelay: Duration = .seconds(2)
     private var idleTimer: Task<Void, Never>?
@@ -38,15 +38,47 @@ final class TerminalSession: ObservableObject {
     private var settleTimer: Task<Void, Never>?
 
     private var statusRecords = AgentStatusRecords()
+    /// The program those records came from. They count only while it is in
+    /// front: an agent that was killed never clears its status, and one that
+    /// was suspended never repeats it when it comes back.
+    private var reporter: TerminalForeground = .none
     /// Set between an agent's goodbye and the shell prompt. What it prints in
     /// between ("Resume this session with…") is not work.
     private var agentIsLeaving = false
+    /// The current stretch of unreported output, first byte to last.
+    private var guessedWork: (start: Date, end: Date)?
+    /// Conversations start and change because someone pressed Return, or
+    /// because an agent has just appeared. Anything else a terminal prints is
+    /// not worth asking about.
+    private var conversationMayHaveChanged = false
 
-    /// Whether the shell itself is reading the terminal, so no program is
-    /// running in front of it. False while there is no terminal.
-    lazy var shellIsForeground: @MainActor () -> Bool = { [weak self] in
-        guard let process = self?.terminalView?.process, process.childfd >= 0 else { return false }
-        return tcgetpgrp(process.childfd) == process.shellPid
+    /// Who is reading the terminal right now. Replaced in tests.
+    lazy var foreground: @MainActor () -> TerminalForeground = { [weak self] in
+        guard let process = self?.terminalView?.process, process.childfd >= 0 else { return .none }
+        let group = tcgetpgrp(process.childfd)
+        // `exec claude` puts an agent where the shell was.
+        return group == process.shellPid && Self.isShell(group) ? .shell : .program(group)
+    }
+
+    private static let shellNames: Set<String> = {
+        let listed = (try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? ""
+        let paths = listed.split(separator: "\n").filter { $0.hasPrefix("/") }.map(String.init)
+            + [ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"]
+        // Often started from .zshrc without being listed.
+        return Set(paths.map { ($0 as NSString).lastPathComponent }).union(["fish", "nu"])
+    }()
+
+    private static func isShell(_ pid: pid_t) -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        // Unreadable: the plain case is far likelier than an exec'd agent.
+        guard length > 0 else { return true }
+        let path = String(decoding: buffer.prefix(Int(length)).map(UInt8.init(bitPattern:)), as: UTF8.self)
+        return shellNames.contains((path as NSString).lastPathComponent)
+    }
+
+    func noteReturnPressed() {
+        conversationMayHaveChanged = true
     }
 
     /// When this terminal session was opened in Canopy (for token counting).
@@ -80,9 +112,11 @@ final class TerminalSession: ObservableObject {
             return existing
         }
 
-        let view = WatchableTerminalView(frame: frame) { [weak self] data in
+        let view = WatchableTerminalView(frame: frame, onReturnPressed: { [weak self] in
+            self?.noteReturnPressed()
+        }, onDataReceived: { [weak self] data in
             self?.handleOutputData(data)
-        }
+        })
 
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = NSColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1.0)
@@ -161,6 +195,7 @@ final class TerminalSession: ObservableObject {
             try? await Task.sleep(for: .milliseconds(100))
             // Re-check the view is still alive and on the same fd before writing Enter.
             guard terminalView?.process.childfd == fd else { return }
+            noteReturnPressed()
             writeAll(fd: fd, bytes: [0x0D])
         }
     }
@@ -235,6 +270,9 @@ final class TerminalSession: ObservableObject {
         terminalView?.terminate()
         terminalView = nil
         isRunning = false
+        idleTimer?.cancel()
+        justFinishedTimer?.cancel()
+        settleTimer?.cancel()
     }
 
     // MARK: - Private
@@ -246,20 +284,21 @@ final class TerminalSession: ObservableObject {
         }
 
         // Before the visibility check: a prompt can be nothing but escape codes.
-        let atPrompt = shellIsForeground()
-        if atPrompt {
-            // A killed agent never clears its own status.
-            if agentStatus != nil { forgetAgentStatus() }
-            agentIsLeaving = false
-        }
+        let front = foreground()
+        showStatus()
+        if front != reporter { agentIsLeaving = false }
 
         guard Self.containsVisibleContent(data) else { return }
-        restartSettleTimer()
+        // Not restarted mid-turn: a question raised just before the turn began
+        // must not wait for its end.
+        if agentStatus?.state != .working { restartSettleTimer() }
 
         // The guess below is only for programs that report nothing. Once one
         // has reported, its output says nothing new: a permission prompt keeps
         // redrawing while it waits.
-        guard agentStatus == nil, !agentIsLeaving, !atPrompt else { return }
+        guard agentStatus == nil, !agentIsLeaving, front != .shell else { return }
+        let now = Date()
+        guessedWork = (activity == .working ? guessedWork?.start ?? now : now, now)
         setActivity(.working)
         restartIdleTimer()
     }
@@ -295,32 +334,45 @@ final class TerminalSession: ObservableObject {
         guard let report = AgentStatusReport.parse(payload) else { return nil }
         if report == .query { return "\u{1b}]7501;?\u{1b}\\" }
 
+        // A program's last words can be read after the shell is back in front.
+        // They are still its own, not the shell's.
+        let front = foreground()
+        if front != reporter, front != .shell || reporter == .none {
+            statusRecords = AgentStatusRecords()
+            reporter = front
+        }
+
         agentIsLeaving = report == .clear(id: "")
         statusRecords.apply(report)
-        let status = statusRecords.effective
-        // Agents repeat themselves when they redraw.
-        if status != agentStatus {
-            agentStatus = status
-            idleTimer?.cancel()
-            justFinishedTimer?.cancel()
-            setActivity(SessionActivity(status))
-            if status?.state == .done { startJustFinishedTimer() }
-        }
+        if agentStatus == nil { conversationMayHaveChanged = true }
+        show(statusRecords.effective)
         // A turn can end with no visible text after the report.
-        if status?.state != .working { restartSettleTimer() }
+        if agentStatus?.state != .working { restartSettleTimer() }
         return nil
     }
 
-    private func forgetAgentStatus() {
-        statusRecords = AgentStatusRecords()
-        agentStatus = nil
+    /// Shows the reported status while the program it came from is in front,
+    /// and nothing otherwise.
+    private func showStatus() {
+        let front = foreground()
+        let isInFront = front == reporter && front != .shell
+        // `codex exec` says "done" and exits at once. Let the checkmark run its
+        // few seconds; its timer calls this again.
+        if !isInFront, agentStatus?.state == .done { return }
+        show(isInFront ? statusRecords.effective : nil)
+    }
+
+    private func show(_ status: AgentStatus?) {
+        guard status != agentStatus else { return }
+        agentStatus = status
+        idleTimer?.cancel()
         justFinishedTimer?.cancel()
-        setActivity(.idle)
+        setActivity(SessionActivity(status))
+        if status?.state == .done { startJustFinishedTimer() }
     }
 
     /// Tooltip text. Says so when the activity is only a guess.
     var activityDescription: String {
-        // "Just Finished" decays to idle while the report still reads "done".
         guard activity != .idle else { return activity.label }
         return agentStatus?.summary ?? "\(activity.label) (estimated)"
     }
@@ -371,9 +423,14 @@ final class TerminalSession: ObservableObject {
         idleTimer = Task { @MainActor in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
-            if self.activity == .working {
+            guard self.activity == .working else { return }
+            // One burst is a command answering or tmux redrawing its clock, not
+            // a turn that ended.
+            if let work = self.guessedWork, work.end.timeIntervalSince(work.start) >= 1 {
                 self.setActivity(.justFinished)
                 self.startJustFinishedTimer()
+            } else {
+                self.setActivity(.idle)
             }
         }
     }
@@ -383,9 +440,10 @@ final class TerminalSession: ObservableObject {
         justFinishedTimer = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
-            if self.activity == .justFinished {
-                self.setActivity(.idle)
-            }
+            self.statusRecords.markFinishesSeen()
+            self.agentStatus = nil
+            self.showStatus()
+            if self.activity == .justFinished { self.setActivity(.idle) }
         }
     }
 
@@ -393,7 +451,11 @@ final class TerminalSession: ObservableObject {
         settleTimer?.cancel()
         settleTimer = Task { @MainActor [weak self, settleDelay] in
             try? await Task.sleep(for: settleDelay)
-            guard !Task.isCancelled, let self, self.agentStatus?.state != .working else { return }
+            guard !Task.isCancelled, let self else { return }
+            // A goodbye ends here at the latest. Over ssh no prompt says so.
+            self.agentIsLeaving = false
+            guard self.conversationMayHaveChanged else { return }
+            self.conversationMayHaveChanged = false
             self.onOutputSettled?(self.id)
         }
     }
@@ -420,13 +482,25 @@ final class TerminalSession: ObservableObject {
         self.processExited = true
         self.exitCode = exitCode
         // No prompt will follow to release it.
-        if agentStatus != nil { forgetAgentStatus() }
+        statusRecords = AgentStatusRecords()
+        show(nil)
         self.onProcessExit?(id)
     }
 
     func handleTitleChange(title: String) {
         self.title = title
     }
+}
+
+// MARK: - Foreground
+
+enum TerminalForeground: Equatable {
+    /// No terminal, or its shell is gone.
+    case none
+    /// The shell is at its prompt.
+    case shell
+    /// The process group of whatever is running.
+    case program(pid_t)
 }
 
 // MARK: - Session Activity
@@ -468,15 +542,24 @@ enum SessionActivity: String {
 
 class WatchableTerminalView: LocalProcessTerminalView {
     private var onDataReceived: ((Data) -> Void)?
+    private var onReturnPressed: (() -> Void)?
 
-    init(frame: CGRect, onDataReceived: @escaping (Data) -> Void) {
+    init(
+        frame: CGRect, onReturnPressed: @escaping () -> Void, onDataReceived: @escaping (Data) -> Void
+    ) {
         self.onDataReceived = onDataReceived
+        self.onReturnPressed = onReturnPressed
         super.init(frame: frame)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not implemented")
+    }
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if data.contains(0x0D) { onReturnPressed?() }
+        super.send(source: source, data: data)
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {

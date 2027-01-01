@@ -90,11 +90,9 @@ enum AgentStatusReport: Equatable, Sendable {
         if fields["state"] == "clear" { return .clear(id: id) }
         guard let state = fields["state"].flatMap(AgentState.init(rawValue:)) else { return nil }
 
-        var message: String?
-        if let encoded = fields["msg"] {
-            guard let decoded = decodeMessage(encoded) else { return nil }
-            message = displayText(decoded)
-        }
+        // A message that cannot be read costs only the message. The state is
+        // what turns the tab amber.
+        let message = fields["msg"].flatMap(decodeMessage).flatMap(displayText)
         if let app = fields["app"], app.utf8.count > Limit.name { return nil }
 
         return .update(id: id, AgentStatus(
@@ -119,14 +117,17 @@ enum AgentStatusReport: Equatable, Sendable {
             }
         }
         let collapsed = String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return collapsed.isEmpty ? nil : String(collapsed.prefix(Limit.displayedMessage))
+        // Scalars, not characters: one character can carry endless accents.
+        let capped = String(String.UnicodeScalarView(collapsed.unicodeScalars.prefix(Limit.displayedMessage)))
+        return capped.isEmpty ? nil : capped
     }
 
     private static func decodeMessage(_ encoded: String) -> String? {
         guard encoded.utf8.count <= Limit.encodedMessage else { return nil }
         // Padding is optional in the protocol and required by Foundation.
         let padding = String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
-        return Data(base64Encoded: encoded + padding).flatMap { String(data: $0, encoding: .utf8) }
+        // Lossy on purpose: an agent may cut a long message mid-character.
+        return Data(base64Encoded: encoded + padding).map { String(decoding: $0, as: UTF8.self) }
     }
 
     private static func trimmed(_ bytes: ArraySlice<UInt8>) -> String {
@@ -167,6 +168,8 @@ struct AgentStatusRecords: Equatable, Sendable {
     private struct Record: Equatable, Sendable {
         let id: String
         let status: AgentStatus
+        /// A finish is shown once, for a moment. After that it reads as idle.
+        var finishSeen = false
     }
 
     /// Oldest update first. Small enough that a linear scan is fine.
@@ -177,9 +180,11 @@ struct AgentStatusRecords: Equatable, Sendable {
         case .query:
             break
         case .update(let id, let status):
+            // Agents repeat themselves when they redraw. That is not news.
+            let finishSeen = records.contains { $0.id == id && $0.status == status && $0.finishSeen }
             records.removeAll { $0.id == id }
             if records.count == Self.maximumRecords { records.removeFirst() }
-            records.append(Record(id: id, status: status))
+            records.append(Record(id: id, status: status, finishSeen: finishSeen))
         case .clear(let id):
             records.removeAll { id.isEmpty || $0.id == id || $0.id.hasPrefix(id + "/") }
         }
@@ -188,8 +193,14 @@ struct AgentStatusRecords: Equatable, Sendable {
     /// Anything blocked wins, because that is the state that needs you. Then
     /// the agent's own overall status, then whatever spoke last.
     var effective: AgentStatus? {
-        (records.last { $0.status.state == .blocked }
-            ?? records.last { $0.id.isEmpty }
-            ?? records.last)?.status
+        guard let record = records.last(where: { $0.status.state == .blocked })
+            ?? records.last(where: { $0.id.isEmpty })
+            ?? records.last else { return nil }
+        guard record.finishSeen else { return record.status }
+        return AgentStatus(state: .idle, reason: nil, message: nil, app: record.status.app)
+    }
+
+    mutating func markFinishesSeen() {
+        for i in records.indices where records[i].status.state == .done { records[i].finishSeen = true }
     }
 }

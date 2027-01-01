@@ -126,7 +126,7 @@ final class LiveStatusTests {
     /// the rest of the app's life.
     @Test func releasesStatusWhenShellReturns() {
         report("state=blocked")
-        session.shellIsForeground = { true }
+        session.foreground = { .shell }
         output("$ ")
         #expect(session.activity == .idle)
         #expect(session.agentStatus == nil)
@@ -144,7 +144,7 @@ final class LiveStatusTests {
     /// nothing else in that chunk.
     @Test func aPromptMadeOnlyOfEscapeCodesStillReleases() {
         report("state=blocked")
-        session.shellIsForeground = { true }
+        session.foreground = { .shell }
         output("\u{1b}]133;A\u{1b}\\")
         #expect(session.activity == .idle)
     }
@@ -155,7 +155,7 @@ final class LiveStatusTests {
     @Test func outputAtTheShellPromptIsNotWork() {
         report("state=idle")
         report("state=clear")
-        session.shellIsForeground = { true }
+        session.foreground = { .shell }
         output("Resume this session with")
         #expect(session.activity == .idle)
         #expect(!changes.contains(.working))
@@ -174,9 +174,9 @@ final class LiveStatusTests {
     /// Leaving ends at the prompt. The next program is its own story.
     @Test func theNextProgramIsTrackedAfterAnAgentLeft() {
         report("state=clear")
-        session.shellIsForeground = { true }
+        session.foreground = { .shell }
         output("$ ")
-        session.shellIsForeground = { false }
+        session.foreground = { .program(200) }
         output("compiling")
         #expect(session.activity == .working)
     }
@@ -190,7 +190,96 @@ final class LiveStatusTests {
         #expect(session.activity == .working)
     }
 
+    // MARK: - A status belongs to the program that sent it
+
+    /// Ctrl+Z, then `fg`. Claude does not repeat itself when it comes back, so
+    /// forgetting the prompt would end in "Session finished" while it waits.
+    @Test func aSuspendedAgentKeepsItsStatus() {
+        session.foreground = { .program(100) }
+        report("state=blocked:kind=permission")
+        session.foreground = { .shell }
+        output("$ ")
+        #expect(session.activity == .idle)
+        session.foreground = { .program(100) }
+        output("redraw")
+        #expect(session.activity == .needsInput)
+        #expect(session.activityDescription == "Needs permission")
+    }
+
+    /// Inside `bash`, `nix develop` or `poetry shell` the prompt that comes
+    /// back is not the tab's own shell.
+    @Test func anAgentKilledInANestedShellIsReleased() {
+        session.foreground = { .program(100) }
+        report("state=blocked")
+        session.foreground = { .program(50) }
+        output("bash$ ")
+        #expect(session.activity != .needsInput)
+        #expect(session.agentStatus == nil)
+    }
+
+    /// What one agent left behind must not colour the next one.
+    @Test func aNewAgentStartsClean() {
+        session.foreground = { .program(100) }
+        report("state=blocked:id=approval")
+        session.foreground = { .program(200) }
+        report("state=idle")
+        #expect(session.activity == .idle)
+    }
+
+    /// Over ssh, the shell that follows an agent is the same local program.
+    /// Nothing says the agent is gone, so its goodbye has to end by itself.
+    @Test func leavingEndsWhenTheTerminalGoesQuiet() async throws {
+        session.settleDelay = .milliseconds(50)
+        session.foreground = { .program(100) }
+        report("state=clear")
+        output("Resume this session with")
+        #expect(session.activity == .idle)
+        try await Task.sleep(for: .milliseconds(300))
+        output("compiling")
+        #expect(session.activity == .working)
+    }
+
+    /// Codex files an approval under its own id. Resolving it after the turn's
+    /// checkmark has gone must not show the same finish again.
+    @Test func aResolvedApprovalDoesNotFinishTheTurnAgain() async throws {
+        report("state=working")
+        report("state=done")
+        #expect(try await wait(15) { session.activity == .idle })
+        report("state=blocked:id=approval")
+        report("state=clear:id=approval")
+        #expect(changes == [.working, .justFinished, .idle, .needsInput, .idle])
+    }
+
+    /// `codex exec` and the like say "done" and exit in the same breath. The
+    /// checkmark still has to be seen.
+    @Test func finishingAndExitingStillShowsTheCheckmark() async throws {
+        session.foreground = { .program(100) }
+        report("state=working")
+        report("state=done")
+        session.foreground = { .shell }
+        output("$ ")
+        #expect(session.activity == .justFinished)
+        #expect(try await wait(15) { session.activity == .idle })
+        #expect(session.agentStatus == nil)
+    }
+
     // MARK: - No reports
+
+    /// tmux redraws its clock every minute. One burst is not a turn, and must
+    /// not announce that a session finished.
+    @Test func aSingleBurstIsNotAFinishedTurn() async throws {
+        output("tick")
+        #expect(session.activity == .working)
+        #expect(try await wait(15) { session.activity == .idle })
+        #expect(changes == [.working, .idle])
+    }
+
+    @Test func longerOutputStillEndsInAFinish() async throws {
+        output("compiling")
+        try await Task.sleep(for: .milliseconds(1200))
+        output("done")
+        #expect(try await wait(15) { session.activity == .justFinished })
+    }
 
     @Test func silenceRuleStillWorksWithoutReports() {
         output("output")
@@ -213,6 +302,7 @@ final class LiveStatusTests {
 
     @Test func outputSettlesOnce() async throws {
         session.settleDelay = .milliseconds(50)
+        session.noteReturnPressed()
         output("one")
         output("two")
         output("three")
@@ -221,12 +311,36 @@ final class LiveStatusTests {
         #expect(settled == 1)
     }
 
-    @Test func doesNotSettleMidTurn() async throws {
+    /// A dev server, `tail -f` or a ticking status line prints for hours with
+    /// nobody typing. None of it can start or clear a conversation, and each
+    /// check starts a 115 MB process.
+    @Test func outputNobodyAskedForNeverSettles() async throws {
         session.settleDelay = .milliseconds(50)
+        session.noteReturnPressed()
+        output("server started")
+        #expect(try await wait(15) { settled == 1 })
+        for _ in 0..<4 {
+            output("GET /")
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        #expect(settled == 1)
+    }
+
+    /// `/clear` and then a prompt straight away. Waiting for that turn to end
+    /// leaves the tab on the cleared conversation for as long as it lasts.
+    @Test func aPromptRightAfterClearStillSettles() async throws {
+        session.settleDelay = .milliseconds(100)
+        report("state=idle")
+        #expect(try await wait(15) { settled == 1 })
+        session.noteReturnPressed()
+        output("cleared")
+        session.noteReturnPressed()
         report("state=working")
-        output("thinking")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(settled == 0)
+        for _ in 0..<10 {
+            output("thinking")
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(settled == 2)
     }
 
     /// The report that ends a turn can arrive with no visible text after it.
@@ -328,12 +442,58 @@ final class LiveStatusTests {
     @Test func realShellReportsThenReturns() async throws {
         _ = session.start(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
         defer { session.stop() }
-        #expect(try await wait(15) { session.shellIsForeground() && settled > 0 }, "shell never became ready")
+        #expect(try await wait(15) { session.foreground() == .shell }, "shell never became ready")
 
         session.sendCommand(#"/bin/sh -c 'printf "\033]7501;state=blocked:kind=permission\007"; sleep 2'"#)
 
         #expect(try await wait(15) { session.activity == .needsInput }, "report never arrived")
         #expect(try await wait(15) { session.agentStatus == nil }, "status outlived the program")
         #expect(session.activity == .idle)
+    }
+
+    /// Reports that it is blocked, then waits. Redraws when it is resumed, as
+    /// agents do, without repeating its status, as Claude does not.
+    private let blockedAgent = #"/usr/bin/perl -e '$|=1; $SIG{CONT}=sub{print "back\n"}; print "\e]7501;state=blocked\a"; sleep 1 while 1'"#
+
+    private func startShell() async throws {
+        _ = session.start(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        #expect(try await wait(15) { session.foreground() == .shell }, "shell never became ready")
+    }
+
+    @Test func realAgentSurvivesSuspendAndResume() async throws {
+        try await startShell()
+        defer { session.stop() }
+        session.sendCommand(blockedAgent)
+        #expect(try await wait(15) { session.activity == .needsInput })
+
+        session.send(text: "\u{1a}")
+        #expect(try await wait(15) { session.activity == .idle }, "still amber at the prompt")
+        session.sendCommand("fg")
+        #expect(try await wait(15) { session.activity == .needsInput }, "prompt forgotten")
+    }
+
+    @Test func realAgentKilledInsideAnotherShellIsReleased() async throws {
+        try await startShell()
+        defer { session.stop() }
+        session.sendCommand("/bin/bash --norc")
+        #expect(try await wait(15) { session.foreground() != .shell })
+        try await Task.sleep(for: .milliseconds(500))
+        session.sendCommand(blockedAgent)
+        #expect(try await wait(15) { session.activity == .needsInput })
+
+        guard case .program(let group) = session.foreground() else { Issue.record("no program"); return }
+        #expect(kill(-group, SIGKILL) == 0)
+        #expect(try await wait(15) { session.agentStatus == nil }, "amber outlived the agent")
+    }
+
+    /// `exec claude` takes the shell's place, and its process id with it.
+    @Test func realAgentThatReplacesTheShellIsNotTakenForIt() async throws {
+        try await startShell()
+        defer { session.stop() }
+        session.sendCommand("exec " + blockedAgent)
+        #expect(try await wait(15) { session.activity == .needsInput })
+        kill(session.terminalView!.process.shellPid, SIGCONT)   // makes it print
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(session.activity == .needsInput)
     }
 }

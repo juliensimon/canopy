@@ -18,12 +18,14 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     func postSession(title: String, subtitle: String, sessionId: UUID, body: String) {
         let content = Self.makeContent(title: title, subtitle: subtitle, sessionId: sessionId, body: body)
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+        center.add(Self.makeRequest(content, sessionId: sessionId), withCompletionHandler: nil)
+    }
+
+    /// One identifier per session, so a newer notification replaces the last.
+    nonisolated static func makeRequest(
+        _ content: UNNotificationContent, sessionId: UUID
+    ) -> UNNotificationRequest {
+        UNNotificationRequest(identifier: "canopy.session.\(sessionId.uuidString)", content: content, trigger: nil)
     }
 
     func postUpdateAvailable(version: String) {

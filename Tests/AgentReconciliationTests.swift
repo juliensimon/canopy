@@ -367,6 +367,7 @@ struct AgentReconciliationTests {
         registry.agents = [agent(cwd: "/tmp/wt-settle", sessionId: "B", startedAt: startedAt, pid: 7)]
 
         try terminal(state).settleDelay = .milliseconds(50)
+        try terminal(state).noteReturnPressed()
         try terminal(state).handleOutputData(Data("cleared".utf8))
 
         #expect(try await wait { state.sessions[0].claudeSessionId == "B" })
@@ -414,6 +415,27 @@ struct AgentReconciliationTests {
 
         try await Task.sleep(for: .milliseconds(200))
         #expect(registry.fetches == expected)
+    }
+
+    /// Three slow answers on a busy afternoon must not end `/clear` following
+    /// for an app that stays open for weeks.
+    @Test func asksAgainAfterAWhile() async throws {
+        let state = makeState()
+        let registry = Registry()
+        registry.agents = nil
+        state.fetchClaudeAgents = registry.fetch
+        state.identityPause = 0.3
+        addSession(to: state, dir: "/tmp/wt-later")
+
+        for i in 1...3 {
+            state.refreshClaudeIdentities(for: state.sessions[0].id)
+            #expect(try await wait { registry.fetches == i })
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        state.refreshClaudeIdentities(for: state.sessions[0].id)
+
+        #expect(try await wait { registry.fetches == 4 })
     }
 
     /// No claude, or one too old to answer. Asking again after every pause

@@ -219,8 +219,9 @@ final class AppState: ObservableObject {
         ts.onActivityChange = { [weak self] sessionId, old, new in
             // The status bar counts every session but only watches this object.
             self?.objectWillChange.send()
+            self?.pendingNotifications.removeValue(forKey: sessionId)?.cancel()
             guard let kind = Self.notification(from: old, to: new) else { return }
-            self?.notify(kind, for: sessionId)
+            self?.notify(kind, for: sessionId, ifStill: new)
         }
         ts.onOutputSettled = { [weak self] sessionId in
             self?.refreshClaudeIdentities(for: sessionId)
@@ -249,6 +250,23 @@ final class AppState: ObservableObject {
         _ title: String, _ subtitle: String, _ sessionId: UUID, _ body: String
     ) -> Void = {
         NotificationService.shared.postSession(title: $0, subtitle: $1, sessionId: $2, body: $3)
+    }
+
+    private var pendingNotifications: [UUID: Task<Void, Never>] = [:]
+
+    /// Waits a moment first. An approval that an agent's own rules answer at
+    /// once never needed you, and a hostile file being printed can flip a
+    /// status thousands of times a second.
+    private func notify(
+        _ kind: SessionNotification, for sessionId: UUID, ifStill activity: SessionActivity
+    ) {
+        pendingNotifications[sessionId] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingNotifications[sessionId] = nil
+            guard self.terminalSessions[sessionId]?.activity == activity else { return }
+            self.notify(kind, for: sessionId)
+        }
     }
 
     private func notify(_ kind: SessionNotification, for sessionId: UUID) {
@@ -284,6 +302,9 @@ final class AppState: ObservableObject {
     private var identityRefreshRequested = false
     private var identityFailures = 0
     private static let maxIdentityFailures = 3
+    /// How long to stop asking after that many failures in a row.
+    var identityPause: TimeInterval = 600
+    private var identityPausedUntil = Date.distantPast
 
     /// Asks Claude Code which conversations are running.
     ///
@@ -292,7 +313,7 @@ final class AppState: ObservableObject {
     /// One `claude agents --json` covers every session, so requests made while
     /// one is running share a single follow-up.
     func refreshClaudeIdentities(for sessionId: UUID) {
-        guard identityFailures < Self.maxIdentityFailures,
+        guard Date() >= identityPausedUntil,
               let session = sessions.first(where: { $0.id == sessionId }),
               sandboxBackend(for: session).reportsHostRegistryIdentity else { return }
         guard identityRefresh == nil else {
@@ -307,14 +328,15 @@ final class AppState: ObservableObject {
                     self.adoptClaudeIdentities(agents)
                 } else {
                     self.identityFailures += 1
-                    if self.identityFailures == Self.maxIdentityFailures {
+                    if self.identityFailures >= Self.maxIdentityFailures {
                         // Not an error state: sessions Canopy launched already
                         // have an id. Only following `/clear` is lost.
-                        NSLog("Canopy: `claude agents --json` unavailable; no longer asking")
+                        NSLog("Canopy: `claude agents --json` unavailable; not asking for a while")
+                        self.identityFailures = 0
+                        self.identityPausedUntil = Date().addingTimeInterval(self.identityPause)
                     }
                 }
-                guard self.identityRefreshRequested,
-                      self.identityFailures < Self.maxIdentityFailures else { break }
+                guard self.identityRefreshRequested, Date() >= self.identityPausedUntil else { break }
                 self.identityRefreshRequested = false
             }
             self?.identityRefresh = nil
