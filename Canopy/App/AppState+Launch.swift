@@ -69,6 +69,7 @@ extension AppState {
         }
 
         await loadAgentEnvironment()
+        await dropGuessIfRunning(id)
         // Closed while waiting.
         guard let session = current(), terminalSessions[id] === terminal else { return }
         switch launchPlan(for: session) {
@@ -95,6 +96,19 @@ extension AppState {
             try? await Task.sleep(for: .milliseconds(500))
             terminal.sendCommand(SandboxBackendUI.launchCommand(for: status, command: command))
         }
+    }
+
+    /// The newest conversation of a folder can be one that Claude is in now:
+    /// outside Canopy, or in a tab that has just been told to `/clear`.
+    private func dropGuessIfRunning(_ id: UUID) async {
+        guard guessedConversations.contains(id) else { return }
+        let running = await fetchClaudeAgents() ?? []
+        guard guessedConversations.remove(id) != nil,
+              let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        if running.contains(where: { isSame($0.sessionId, sessions[index].agentSessionId) }) {
+            sessions[index].agentSessionId = nil
+        }
+        saveSessions()
     }
 
     /// The size of a terminal already on screen, so that an agent started in the

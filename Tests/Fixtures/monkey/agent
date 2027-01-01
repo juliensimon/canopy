@@ -1,0 +1,104 @@
+#!/bin/zsh -f
+# Stands in for all five agents, under the name it is started by. It reports
+# its status, starts conversations and saves files the way each of them does,
+# and writes what it is really on to $MONKEY_ROOT/truth.log:
+# tab, app, conversation, pid, event.
+zmodload zsh/datetime
+setopt extended_glob
+me=${0:t} root=$MONKEY_ROOT fixtures=$MONKEY_FIXTURES
+
+if [[ $me == claude && $1 == agents ]]; then
+  live=()
+  for file in $root/registry/*(N); do kill -0 ${file:t} 2>/dev/null && live+=("$(<$file)"); done
+  print -r -- "[${(j:,:)live}]"
+  exit
+fi
+
+app=$me; [[ $me == claude ]] && app=claude-code
+born=${$(( EPOCHREALTIME * 1000 ))%.*}
+(( RANDOM % 6 == 0 )) && trap '' HUP
+here=${PWD:A} id= file= how=new
+
+log() { print -r -- "$TAB"$'\t'"$app"$'\t'"$id"$'\t'"$$"$'\t'"$1" >> $root/truth.log }
+say() { printf '\e]7501;state=%s:app=%s%s%s\e\\' $1 $app "$2" "${${(M)me:#opencode}:+:id=$id}" }
+new_id() { if [[ $me == opencode ]]; then id=${$(uuidgen)//-/}; id=ses_${id[1,26]}; else id=${(L)$(uuidgen)}; fi }
+
+where() {
+  case $me in
+    claude) file=$root/home/.claude/projects/${${here//🙂/--}//[^a-zA-Z0-9]/-}/$id.jsonl ;;
+    codex) file=($root/home/.codex/sessions/2027/01/01/rollout-*-$id.jsonl(N)); file=${file[1]:-$root/home/.codex/sessions/2027/01/01/rollout-$(strftime %Y-%m-%dT%H-%M-%S $EPOCHSECONDS)-$id.jsonl} ;;
+    vibe) file=$root/home/.vibe/logs/session/unified/$id ;;
+    pi) file=($root/home/.pi/agent/sessions/--${${here#/}//[\/:\\]/-}--/*_$id.jsonl(N)); file=${file[1]:-$root/home/.pi/agent/sessions/--${${here#/}//[\/:\\]/-}--/$(strftime %Y-%m-%dT%H-%M-%S $EPOCHSECONDS)-000Z_$id.jsonl} ;;
+  esac
+}
+
+# What the agent writes when a turn begins.
+save() {
+  [[ $me == opencode ]] && return
+  where; mkdir -p ${file:h}
+  case $me in
+    claude) [[ -e $file ]] && tail -1 $fixtures/claude.jsonl >> $file || cp $fixtures/claude.jsonl $file ;;
+    codex) [[ -e $file ]] && tail -1 $fixtures/codex.jsonl >> $file || sed "s/01a2d11c-0726-7843-84e6-f24802a49f31/$id/g" $fixtures/codex.jsonl > $file; exec 7>>$file ;;
+    vibe) [[ -e $file ]] || cp -R $fixtures/vibe $file ;;
+    pi) log saved; [[ -e $file ]] && tail -1 $fixtures/pi.jsonl >> $file || sed "s/459b15dc-3a47-41b6-9d12-7bd723fd171a/$id/; s|\"cwd\":\"/work\"|\"cwd\":\"$here\"|" $fixtures/pi.jsonl > $file ;;
+  esac
+}
+
+# Everything that shows which conversation this is.
+enter() {
+  case $me in
+    claude) print -r -- "{\"cwd\":\"$here\",\"sessionId\":\"$id\",\"pid\":$$,\"startedAt\":$born}" > $root/registry/$$ ;;
+    vibe) mkdir -p $root/home/.vibe/logs/session/active; exec 7>$root/home/.vibe/logs/session/active/$id.lock ;;
+  esac
+  if [[ -n $id ]]; then
+    other=$(cat "$root/live/$app-${(L)id}" 2>/dev/null)
+    [[ -n $other && $other != $$ ]] && kill -0 $other 2>/dev/null && log "shared with $other"
+    print $$ > "$root/live/$app-${(L)id}"
+  fi
+  log on
+}
+
+leave() {
+  printf '\e]7501;state=clear\e\\'; print "Resume this session with: $me $id"
+  log left; rm -f $root/registry/$$; exit 0
+}
+
+turn() {
+  say working
+  [[ -z $id ]] && { new_id; enter }
+  save
+  junk=('⏺ plain text' '日本語 İ 👩‍👩‍👧' $'\e[31mred\e[0m \e[2K' $'\e]7501;state=what\e\\half' $'\e]0;title\a x' "${(l:300::=:)}" $'\xff\xfe bytes')
+  print -r -- "${junk[RANDOM % $#junk + 1]}"
+  sleep 0.0$(( RANDOM % 9 + 1 ))
+  if (( RANDOM % 3 == 0 )); then
+    say blocked ":kind=permission"; print "Allow? "; read -r answer; say working
+  fi
+  case $(( RANDOM % 10 )) in 0) say error ;; 1) say idle ;; *) say done ;; esac
+}
+
+for word in "$@"; do
+  case $word in
+    --resume|resume) how=resume ;;
+    ????????-????-????-????-????????????|ses_*) id=$word ;;
+  esac
+done
+if [[ -n $id && $me == (claude|codex|vibe) ]]; then
+  where
+  [[ $how == resume && ! -e $file ]] && { log missing; print "No conversation found"; exit 1 }
+  [[ $how == new && -e $file ]] && { log collision; print "Session ID is already in use"; exit 1 }
+fi
+[[ -z $id && $me != codex ]] && new_id
+[[ $me == codex && -n $id ]] && save
+enter; say idle; print "$me ready"
+
+while read -r line; do
+  case $line in
+    /clear|/new) id=; exec 7>&-; [[ $me == codex ]] || { new_id; enter }; log on; say idle ;;
+    /quit) leave ;;
+    crash) kill -9 $$ ;;
+    pause) kill -STOP $$ ;;
+    '') ;;
+    *) turn ;;
+  esac
+done
+leave

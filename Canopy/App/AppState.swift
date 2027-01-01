@@ -105,13 +105,24 @@ final class AppState: ObservableObject {
     var isTerminating = false
 
     /// Which agents are installed. Nil until the shell has been asked.
-    @Published var agentEnvironment: AgentEnvironment?
+    @Published var agentEnvironment: AgentEnvironment? {
+        didSet {
+            // Claude was not found before, so it was not worth asking.
+            guard agentEnvironment?.isInstalled(.claude) == true else { return }
+            identityFailures = 0
+            identityPausedUntil = .distantPast
+        }
+    }
     var environmentLoad: Task<AgentEnvironment, Never>?
     /// Replaced in tests.
     var askLoginShell: () async -> AgentEnvironment = { await AgentEnvironment.load() }
     /// How long an answer that did not come is believed.
     var environmentPause: TimeInterval = 30
     var shellAskedAt = Date.distantPast
+
+    /// Tabs given the newest conversation of their folder. Until the tab starts,
+    /// nobody has checked that no other Claude is in it.
+    var guessedConversations: Set<UUID> = []
 
     private let git = GitService()
 
@@ -819,6 +830,7 @@ final class AppState: ObservableObject {
             agentFlags: agentFlags,
             sandboxBackend: sandboxBackend
         )
+        if sessionId != nil { guessedConversations.insert(session.id) }
         sessions.append(session)
         saveSessions()
         return session.id
@@ -831,6 +843,7 @@ final class AppState: ObservableObject {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }),
               sessions[index].agentSessionId != claudeSessionId else { return }
         sessions[index].agentSessionId = claudeSessionId
+        guessedConversations.remove(sessionId)
         saveSessions()
 
         // The status bar reads the transcript this id names, and the id is
@@ -1139,6 +1152,12 @@ final class AppState: ObservableObject {
     }
 
     func sendPrompt(_ prompt: SavedPrompt, to session: SessionInfo) {
+        // The shell would run it as commands, and a branch name that someone
+        // else chose can be in it.
+        guard let terminal = terminalSessions[session.id], case .program = terminal.foreground() else {
+            report("No agent is running in “\(session.name)”, so the prompt was not sent.")
+            return
+        }
         let project = projects.first(where: { $0.id == session.projectId })
         let dir = (session.workingDirectory as NSString).lastPathComponent
         let resolved = resolvePrompt(
@@ -1147,7 +1166,7 @@ final class AppState: ObservableObject {
             projectName: project?.name,
             dir: dir
         )
-        terminalSessions[session.id]?.sendCommand(resolved)
+        terminal.sendCommand(resolved)
     }
 
     /// Finds a live session whose worktree is the same on-disk location as
@@ -1162,7 +1181,12 @@ final class AppState: ObservableObject {
 
     func saveSessions() {
         guard !isTerminating else { return }
-        save(LossyArray(sessions), to: sessionsFile)
+        // A guess is not saved: the next run would take it for a fact.
+        save(LossyArray(sessions.map { session in
+            var session = session
+            if guessedConversations.contains(session.id) { session.agentSessionId = nil }
+            return session
+        }), to: sessionsFile)
     }
 
     /// Save sessions and mark as terminating so cleanup doesn't overwrite the file.
@@ -1183,6 +1207,7 @@ final class AppState: ObservableObject {
         // the tab and get `--resume`d into on the next launch.
         for i in sessions.indices where sessions[i].agent == .claude && sessions[i].agentSessionId == nil {
             sessions[i].agentSessionId = latestClaudeConversation(in: sessions[i].workingDirectory)
+            if sessions[i].agentSessionId != nil { guessedConversations.insert(sessions[i].id) }
         }
         activeSessionId = sessions.first?.id
     }

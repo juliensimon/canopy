@@ -56,7 +56,7 @@ extension AppState {
 
     /// UUIDs are written in both cases. OpenCode's ids are not UUIDs, and there
     /// the case matters.
-    private func isSame(_ id: String, _ other: String?) -> Bool {
+    func isSame(_ id: String, _ other: String?) -> Bool {
         guard let other else { return false }
         return id == other || (UUID(uuidString: id).map { $0 == UUID(uuidString: other) } ?? false)
     }

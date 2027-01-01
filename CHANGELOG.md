@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Claude no longer asks whether to trust the main repository at every launch.
   Each folder now has its own sandbox, called `canopy-<folder>-<code>`; those
   named `claude-<folder>` are no longer used, and `sbx rm` removes them.
+- **Canopy no longer stops working in the background.** With about as many git
+  commands running at once as the Mac has processor cores, they waited for each
+  other for good: no git status, no new worktree, until Canopy was restarted.
+- A saved prompt is sent only to an agent. In a tab where only the shell was
+  left, the shell ran it as commands.
+- Opening a worktree no longer resumes a Claude conversation that is still
+  running somewhere else. Two at once damage it.
 - Opening a tab while `git` or `claude` was running could leave Canopy waiting
   on that command until the tab was closed, which froze the git status or the
   session's conversation id.
