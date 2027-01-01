@@ -461,12 +461,22 @@ struct ProjectDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Button(action: { resumeWorktree(wt) }) {
+                // A click opens it with the project's agent.
+                Menu {
+                    ForEach(AgentChoice.all(in: appState.agentEnvironment, sandbox: sandbox)) { choice in
+                        Button("Open with \(choice.label)") { resumeWorktree(wt, agent: choice.kind) }
+                            .disabled(!choice.canBeChosen || !sandbox.supports(choice.kind))
+                    }
+                } label: {
                     Label("Open", systemImage: "play.circle")
                         .font(.system(size: 11))
+                } primaryAction: {
+                    resumeWorktree(wt)
                 }
+                .menuStyle(.button)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
 
                 // Merge button (not for main worktree)
                 if !isMain, let _ = wt.branch {
@@ -499,6 +509,10 @@ struct ProjectDetailView: View {
         )
     }
 
+    private var sandbox: SandboxBackend {
+        (project.sandboxChoice ?? appState.settings.sandboxChoice).backend ?? .off
+    }
+
     /// Worktrees that don't have an active session yet.
     private var unopenedWorktrees: [WorktreeInfo] {
         worktrees.filter { sessionForWorktree($0) == nil }
@@ -512,8 +526,10 @@ struct ProjectDetailView: View {
     }
 
     /// Creates a session in an existing worktree directory (no git worktree add).
-    private func resumeWorktree(_ wt: WorktreeInfo) {
-        appState.openWorktreeSession(project: project, worktreePath: wt.path, branch: wt.branch)
+    private func resumeWorktree(_ wt: WorktreeInfo, agent: AgentKind? = nil) {
+        // Started here, because only the tab in front is ever shown.
+        appState.startSession(
+            appState.openWorktreeSession(project: project, worktreePath: wt.path, branch: wt.branch, agent: agent))
     }
 
     // MARK: - Helpers

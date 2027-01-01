@@ -26,6 +26,13 @@ final class TerminalSession: ObservableObject {
     private let maxRawOutputSize = 500_000
 
     var hasCompletedSetup = false
+    /// Why this tab started nothing, in words for the user.
+    @Published var launchRefusal: String?
+    /// The sandbox this tab was started in. Nil until then.
+    var runningSandbox: SandboxBackend?
+    /// What the shell is given. Replaced in tests, which would otherwise type
+    /// into the user's own shell history.
+    lazy var environment: () -> [String] = { [weak self] in self?.buildEnvironment() ?? [] }
     var onProcessExit: ((UUID) -> Void)?
     /// Called after every change, with `agentStatus` already up to date.
     var onActivityChange: ((UUID, _ old: SessionActivity, _ new: SessionActivity) -> Void)?
@@ -42,6 +49,24 @@ final class TerminalSession: ObservableObject {
     /// front: an agent that was killed never clears its status, and one that
     /// was suspended never repeats it when it comes back.
     private var reporter: TerminalForeground = .none
+    /// What the reporter calls itself, and the conversation it says it is on.
+    private var reportedName: String?
+    private(set) var reportedConversationId: String?
+
+    /// The name of the agent reading the terminal now, if it has given one.
+    var agentInFront: String? {
+        let front = foreground()
+        return front == reporter && front != .shell ? reportedName : nil
+    }
+
+    /// The program in front, if it is an agent that has not said goodbye. After
+    /// that, `ssh` or a script can still be there with a shell behind it.
+    private var agentReader: TerminalForeground? {
+        let front = foreground()
+        guard front == reporter, front != .shell, reportedName != nil, statusRecords.effective != nil else { return nil }
+        return front
+    }
+
     /// Set between an agent's goodbye and the shell prompt. What it prints in
     /// between ("Resume this session with…") is not work.
     private var agentIsLeaving = false
@@ -51,6 +76,11 @@ final class TerminalSession: ObservableObject {
     /// because an agent has just appeared. Anything else a terminal prints is
     /// not worth asking about.
     private var conversationMayHaveChanged = false
+
+    /// When the agent last worked, from its first report to the one that ended
+    /// it. Waiting for an answer is part of it.
+    private(set) var lastTurn: ClosedRange<Date>?
+    private var turnStart: Date?
 
     /// Who is reading the terminal right now. Replaced in tests.
     lazy var foreground: @MainActor () -> TerminalForeground = { [weak self] in
@@ -160,7 +190,7 @@ final class TerminalSession: ObservableObject {
         view.startProcess(
             executable: shell,
             args: ["-l"],
-            environment: buildEnvironment(),
+            environment: environment(),
             execName: shell,
             currentDirectory: workingDirectory
         )
@@ -195,23 +225,34 @@ final class TerminalSession: ObservableObject {
         view.send(Array(text.utf8))
     }
 
-    func sendCommand(_ command: String) {
+    /// - Parameter agent: no Return if this one is not reading any more by then.
+    func sendCommand(_ command: String, onlyTo agent: TerminalForeground? = nil) {
         guard let view = terminalView else { return }
         let fd = view.process.childfd
         guard fd >= 0 else { return }
         let bytes = Array(command.utf8)
         guard !bytes.isEmpty else { return }
-        // Write text first, then Enter after a delay so Claude Code's event loop
-        // reads them as two separate read() batches. If they arrive together the
-        // \r is treated as a soft newline (Shift+Enter) rather than submit.
+        // Write text first, then Enter after a delay. An agent takes an Enter that
+        // arrives with text, or within 120 ms of it in Codex, for part of a
+        // paste: it adds a line instead of submitting.
         writeAll(fd: fd, bytes: bytes)
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: .milliseconds(300))
             // Re-check the view is still alive and on the same fd before writing Enter.
-            guard terminalView?.process.childfd == fd else { return }
+            guard terminalView?.process.childfd == fd, agent == nil || agent == agentReader else { return }
             noteReturnPressed()
             writeAll(fd: fd, bytes: [0x0D])
         }
+    }
+
+    /// Sends text to the agent in front, several lines as one paste. Without an
+    /// agent it does nothing and returns false: a shell would run the text.
+    func sendPrompt(_ text: String) -> Bool {
+        guard let view = terminalView, let agent = agentReader else { return false }
+        var text = WatchableTerminalView.pasteable(text)
+        if text.contains("\n"), view.getTerminal().bracketedPasteMode { text = "\u{1b}[200~" + text + "\u{1b}[201~" }
+        sendCommand(text, onlyTo: agent)
+        return true
     }
 
     private func writeAll(fd: Int32, bytes: [UInt8]) {
@@ -232,8 +273,9 @@ final class TerminalSession: ObservableObject {
 
     /// Returns the full session output as plain text with ANSI escape codes stripped.
     func getFullText() -> String {
-        guard let text = String(data: rawOutput, encoding: .utf8) else { return "" }
-        return Self.stripAnsiEscapes(text)
+        // Repairs what is not UTF-8 instead of giving up: the cut at the
+        // maximum size can fall inside a character.
+        Self.stripAnsiEscapes(String(decoding: rawOutput, as: UTF8.self))
     }
 
     /// Strips ANSI escape sequences, OSC sequences, and control characters from terminal output.
@@ -370,7 +412,7 @@ final class TerminalSession: ObservableObject {
 
     /// Applies one OSC 7501 message and returns the reply to send, if any.
     func handleStatusPayload(_ payload: ArraySlice<UInt8>) -> String? {
-        guard let report = AgentStatusReport.parse(payload) else { return nil }
+        guard var report = AgentStatusReport.parse(payload) else { return nil }
         if report == .query { return "\u{1b}]7501;?\u{1b}\\" }
 
         // A program's last words can be read after the shell is back in front.
@@ -379,15 +421,41 @@ final class TerminalSession: ObservableObject {
         if front != reporter, front != .shell || reporter == .none {
             statusRecords = AgentStatusRecords()
             reporter = front
+            reportedName = nil
+            reportedConversationId = nil
+        }
+
+        // OpenCode never says "done". Its work just stops.
+        if case .update(id: "", let status) = report, status.state == .idle,
+           status.app == OpenCodeAdapter().reportedName, [.working, .done].contains(agentStatus?.state) {
+            report = .update(id: "", AgentStatus(state: .done, reason: nil, message: nil, app: status.app))
         }
 
         agentIsLeaving = report == .clear(id: "")
         statusRecords.apply(report)
         if agentStatus == nil { conversationMayHaveChanged = true }
+        let wasWorking = agentStatus?.state == .working
+        if case .update(let id, let status) = report { noteReporter(id: id, status) }
         show(statusRecords.effective)
+        // Codex and Pi create a conversation during its first turn. Claude has
+        // one from the start, and asking it means starting a program.
+        if wasWorking, agentStatus?.state != .working, reportedName != ClaudeAdapter().reportedName {
+            conversationMayHaveChanged = true
+        }
         // A turn can end with no visible text after the report.
         if agentStatus?.state != .working { restartSettleTimer() }
         return nil
+    }
+
+    private func noteReporter(id: String, _ status: AgentStatus) {
+        if let name = status.app { reportedName = name }
+        // OpenCode names its conversation here. Codex uses the same field for
+        // other things, such as `startup/trust`.
+        let openCode = OpenCodeAdapter()
+        if status.app == openCode.reportedName, openCode.isValidId(id), id != reportedConversationId {
+            reportedConversationId = id
+            conversationMayHaveChanged = true
+        }
     }
 
     /// Shows the reported status while the program it came from is in front,
@@ -404,6 +472,12 @@ final class TerminalSession: ObservableObject {
     private func show(_ status: AgentStatus?) {
         guard status != agentStatus else { return }
         agentStatus = status
+        if [.working, .blocked].contains(status?.state) {
+            turnStart = turnStart ?? Date()
+        } else if let start = turnStart {
+            lastTurn = start...max(start, Date())
+            turnStart = nil
+        }
         idleTimer?.cancel()
         justFinishedTimer?.cancel()
         setActivity(SessionActivity(status))
@@ -525,6 +599,9 @@ final class TerminalSession: ObservableObject {
         if disableAltScreen {
             env.append("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1")
         }
+        // One server for all its windows would hide which conversation is in
+        // which tab, and would be outside a tab's sandbox.
+        env.append("VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0")
         return env
     }
 
@@ -611,6 +688,50 @@ class WatchableTerminalView: LocalProcessTerminalView {
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         if data.contains(0x0D) { onReturnPressed?() }
         super.send(source: source, data: data)
+    }
+
+    /// Replaced in tests.
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var pasteboard = NSPasteboard.general
+
+    /// The program decides where a link goes, whatever its text says. Web and
+    /// mail links open. Files are only shown in Finder, because opening one
+    /// could start a program. Anything else does nothing.
+    override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        let url = URL(string: link)
+        switch url?.scheme?.lowercased() {
+        case "http", "https", "mailto": url.map(openURL)
+        case "file": url.flatMap { Self.existingFile($0.path) }.map(revealFile)
+        default: Self.existingFile(link).map(revealFile)
+        }
+    }
+
+    /// The file at an absolute path, which may end in a line and column.
+    private static func existingFile(_ path: String) -> URL? {
+        let path = (path as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { return nil }
+        return [path, path.replacing(#/:\d+(:\d+)?$/#, with: "")]
+            .first { FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Pasted text can hold the code that ends a paste, and what follows would
+    /// then count as typed. So no control characters, except tab and newline.
+    override func paste(_ sender: Any) {
+        let text = Self.pasteable(pasteboard.string(forType: .string) ?? "")
+        unmarkText()
+        guard getTerminal().bracketedPasteMode else {
+            return insertText(text, replacementRange: NSRange(location: 0, length: 0))
+        }
+        send(txt: "\u{1b}[200~" + text + "\u{1b}[201~")
+    }
+
+    nonisolated static func pasteable(_ text: String) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return String(String.UnicodeScalarView(lines.unicodeScalars.filter {
+            $0 == "\t" || $0 == "\n" || $0.properties.generalCategory != .control
+        }))
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {

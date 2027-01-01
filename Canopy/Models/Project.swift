@@ -24,11 +24,28 @@ struct Project: Identifiable, Codable {
     /// Override global auto-start setting for this project. nil = use global.
     var autoStartClaude: Bool?
 
-    /// Override global Claude flags for this project. nil = use global.
-    var claudeFlags: String?
+    /// The agent this project's new sessions run. nil = use global.
+    var agent: AgentKind?
+
+    /// Override global flags for this project, by agent name. A missing agent
+    /// uses the global flags; an empty text means no flags.
+    var agentFlags: [String: String] = [:]
+
+    var claudeFlags: String? {
+        get { agentFlags["claude"] }
+        set { agentFlags["claude"] = newValue }
+    }
 
     /// Override global sandbox backend for this project. nil = use global.
-    var sandboxBackend: SandboxBackend?
+    var sandboxChoice: SandboxChoice?
+
+    var sandboxBackend: SandboxBackend? {
+        get { sandboxChoice?.backend }
+        set { sandboxChoice = newValue.map { SandboxChoice($0) } }
+    }
+
+    /// Set when the saved sandbox is not one this version can run.
+    var unknownSandbox: String? { sandboxChoice?.unknownName }
 
     /// Override global sbx flags for this project. nil = use global.
     var sbxFlags: String?
@@ -64,16 +81,24 @@ struct Project: Identifiable, Codable {
         self.setupCommands = setupCommands
         self.autoStartClaude = autoStartClaude
         self.claudeFlags = claudeFlags
-        self.sandboxBackend = sandboxBackend
+        self.sandboxChoice = sandboxBackend.map { SandboxChoice($0) }
         self.sbxFlags = sbxFlags
         self.containerImage = containerImage
         self.containerFlags = containerFlags
         self.colorIndex = colorIndex
     }
 
-    /// Key used by versions before the backend enum existed. Decode-only.
+    private enum CodingKeys: String, CodingKey {
+        case id, name, repositoryPath, filesToCopy, symlinkPaths, setupCommands, worktreeBaseDir
+        case autoStartClaude, agent, agentFlags
+        case sandboxChoice = "sandboxBackend"
+        case sbxFlags, containerImage, containerFlags, colorIndex
+    }
+
+    /// Keys of older versions: the sandbox before it was a choice, and Claude's
+    /// flags before there were other agents. Decode-only.
     private enum LegacyCodingKeys: String, CodingKey {
-        case useSandbox
+        case useSandbox, claudeFlags
     }
 
     // Forward-compatible decoding
@@ -87,17 +112,16 @@ struct Project: Identifiable, Codable {
         setupCommands = try container.decodeIfPresent([String].self, forKey: .setupCommands) ?? []
         worktreeBaseDir = try container.decodeIfPresent(String.self, forKey: .worktreeBaseDir)
         autoStartClaude = try container.decodeIfPresent(Bool.self, forKey: .autoStartClaude)
-        claudeFlags = try container.decodeIfPresent(String.self, forKey: .claudeFlags)
-        if let raw = try container.decodeIfPresent(String.self, forKey: .sandboxBackend) {
-            // Tolerant of unknown rawValues (file written by a newer
-            // version): throwing here would fail the whole-array decode and
-            // silently drop ALL projects. Unknown maps to nil (use global).
-            sandboxBackend = SandboxBackend(rawValue: raw)
+        agent = try container.decodeIfPresent(AgentKind.self, forKey: .agent)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        agentFlags = try container.decodeIfPresent([String: String].self, forKey: .agentFlags)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeFlags).map { ["claude": $0] } ?? [:]
+        if let choice = try container.decodeIfPresent(SandboxChoice.self, forKey: .sandboxChoice) {
+            sandboxChoice = choice
         } else {
             // A legacy boolean was an explicit per-project override, so
             // false must migrate to .off (not nil, which means "use global").
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
-            sandboxBackend = (try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox)).map { $0 ? .dockerSbx : .off }
+            sandboxChoice = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox).map { SandboxChoice($0 ? .dockerSbx : .off) }
         }
         sbxFlags = try container.decodeIfPresent(String.self, forKey: .sbxFlags)
         containerImage = try container.decodeIfPresent(String.self, forKey: .containerImage)
@@ -144,14 +168,13 @@ struct Project: Identifiable, Codable {
 /// wanted to change one setting.
 struct ClaudeOverrideDefaults {
     let autoStartClaude: Bool
-    let claudeFlags: String
-    let sandboxBackend: SandboxBackend
+    let sandboxChoice: SandboxChoice
+    var sandboxBackend: SandboxBackend { sandboxChoice.backend ?? .off }
     let sbxFlags: String
 
     init(project: Project?, settings: CanopySettings) {
         autoStartClaude = project?.autoStartClaude ?? settings.autoStartClaude
-        claudeFlags = project?.claudeFlags ?? settings.claudeFlags
-        sandboxBackend = project?.sandboxBackend ?? settings.sandboxBackend
+        sandboxChoice = project?.sandboxChoice ?? settings.sandboxChoice
         sbxFlags = project?.sbxFlags ?? settings.sbxFlags
     }
 }

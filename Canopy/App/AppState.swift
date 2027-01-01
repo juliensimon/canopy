@@ -49,8 +49,8 @@ final class AppState: ObservableObject {
     @Published var showAddProjectSheet = false
     @Published var showSettings = false
     @Published var showCommandPalette = false
-    /// Whether the Activity dashboard is currently shown.
-    @Published var showActivity = false
+    /// Whether the Usage view is shown.
+    @Published var showUsage = false
     @Published var showTerminalSearch = false
     @Published var terminalSearchQuery: String = ""
     @Published var showCloseConfirmation = false
@@ -63,9 +63,8 @@ final class AppState: ObservableObject {
     @Published var worktreeSetupInProgress = false
     @Published var worktreeSetupStatus: String?
 
-    /// Pre-loaded activity data, populated at startup so the dashboard opens instantly.
-    @Published var cachedActivityResult: ActivityDataService.ActivityResult?
-    @Published var activityIndexing = false
+    let usage: UsageService
+    private var usageUpdatedAt: Date?
 
     /// Result of the most recent update check.
     @Published var updateStatus: UpdateStatus = .unknown
@@ -95,21 +94,53 @@ final class AppState: ObservableObject {
     private let lastUpdateCheckKey = "canopy.lastUpdateCheck"
     private let updateCheckInterval: TimeInterval = 24 * 60 * 60
 
+    /// What went wrong reading or writing saved state, in words for the user.
+    @Published var stateProblem: String?
+
+    /// Files that could not be read. Saving over one would destroy it.
+    private var unreadableFiles: Set<String> = []
+    private var didLoadSessions = false
+
     /// When true, session mutations skip saving (app is terminating).
     var isTerminating = false
+
+    /// Which agents are installed. Nil until the shell has been asked.
+    @Published var agentEnvironment: AgentEnvironment? {
+        didSet {
+            // Claude was not found before, so it was not worth asking.
+            guard agentEnvironment?.isInstalled(.claude) == true else { return }
+            identityFailures = 0
+            identityPausedUntil = .distantPast
+            guard oldValue?.isInstalled(.claude) != true else { return }
+            for id in terminalSessions.keys { refreshClaudeIdentities(for: id) }
+        }
+    }
+    var environmentLoad: Task<AgentEnvironment, Never>?
+    /// Replaced in tests.
+    var askLoginShell: () async -> AgentEnvironment = { await AgentEnvironment.load() }
+    /// How long an answer that did not come is believed.
+    var environmentPause: TimeInterval = 30
+    var shellAskedAt = Date.distantPast
+
+    /// Tabs given the newest conversation of their folder. Until the tab starts,
+    /// nobody has checked that no other Claude is in it.
+    var guessedConversations: Set<UUID> = []
 
     private let git = GitService()
 
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
     private let configDir: String
 
+    static var defaultConfigDir: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
+    }
+
     init(configDir: String? = nil) {
-        let resolvedConfigDir = configDir
-            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
+        let resolvedConfigDir = configDir ?? Self.defaultConfigDir
         self.configDir = resolvedConfigDir
-        self.settings = CanopySettings.load(
-            from: (resolvedConfigDir as NSString).appendingPathComponent("settings.json")
-        )
+        usage = UsageService(cachePath: (resolvedConfigDir as NSString).appendingPathComponent("v2/usage-cache.json"))
+        self.settings = CanopySettings()
+        if let saved = load(settingsFile) { settings = saved }
         installKeyboardShortcutObservers()
     }
 
@@ -125,7 +156,7 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated { self?.showTerminalSearch = true }
         }
         NotificationCenter.default.addObserver(forName: .canopyShowActivity, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.selectActivity() }
+            MainActor.assumeIsolated { self?.selectUsage() }
         }
         NotificationCenter.default.addObserver(forName: .canopyToggleSplitTerminal, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -193,19 +224,19 @@ final class AppState: ObservableObject {
         guard sessions.contains(where: { $0.id == id }) else { return }
         activeSessionId = id
         selectedProjectId = nil
-        showActivity = false
+        showUsage = false
     }
 
     func selectProject(_ id: UUID) {
         activeSessionId = nil
         selectedProjectId = id
-        showActivity = false
+        showUsage = false
     }
 
-    func selectActivity() {
+    func selectUsage() {
         activeSessionId = nil
         selectedProjectId = nil
-        showActivity = true
+        showUsage = true
     }
 
     // MARK: - Session Management
@@ -224,7 +255,7 @@ final class AppState: ObservableObject {
             self?.notify(kind, for: sessionId, ifStill: new)
         }
         ts.onOutputSettled = { [weak self] sessionId in
-            self?.refreshClaudeIdentities(for: sessionId)
+            self?.refreshConversation(for: sessionId)
         }
         terminalSessions[sessionInfo.id] = ts
         return ts
@@ -275,7 +306,7 @@ final class AppState: ObservableObject {
 
         switch kind {
         case .finished, .failed:
-            guard settings.notifyOnFinish, !NSApp.isActive else { return }
+            guard settings.notifyOnFinish, !NSApplication.shared.isActive else { return }
         case .needsInput:
             // Unlike the others, this fires even when Canopy is the active app
             // -- unless the blocked session IS the tab on screen, where you can
@@ -283,7 +314,7 @@ final class AppState: ObservableObject {
             // another blocks, and a blocked session stays blocked until
             // answered.
             guard settings.notifyOnNeedsInput,
-                  !NSApp.isActive || sessionId != activeSessionId else { return }
+                  !NSApplication.shared.isActive || sessionId != activeSessionId else { return }
         }
 
         let projectName = projects.first(where: { $0.id == session.projectId })?.name
@@ -296,7 +327,25 @@ final class AppState: ObservableObject {
     // MARK: - Claude Session Identity
 
     /// Replaced in tests.
-    var fetchClaudeAgents: () async -> [ClaudeAgent]? = { await ClaudeAgentsService.fetch() }
+    lazy var fetchClaudeAgents: () async -> [ClaudeAgent]? = { [weak self] in
+        guard let self else { return nil }
+        var environment = await loadAgentEnvironment()
+        // Claude updates itself and can move while Canopy runs.
+        if let path = environment.executables[.claude], !FileManager.default.isExecutableFile(atPath: path) {
+            environment = await loadAgentEnvironment(again: true)
+        }
+        guard let path = environment.executables[.claude] else { return nil }
+        return await ClaudeAgentsService.fetch(claudePath: path, variables: environment.variables)
+    }
+
+    /// Which files a terminal's programs have open. Replaced in tests.
+    var openFiles: (_ group: pid_t, _ andChildren: Bool) -> [String] = OpenFiles.paths(inGroup:andChildren:)
+
+    /// Another agent in front has said so. An old Claude says nothing.
+    private func mayBeClaude(_ terminal: TerminalSession?) -> Bool {
+        guard let name = terminal?.agentInFront else { return true }
+        return name == ClaudeAdapter().reportedName
+    }
 
     private var identityRefresh: Task<Void, Never>?
     private var identityRefreshRequested = false
@@ -314,8 +363,9 @@ final class AppState: ObservableObject {
     /// one is running share a single follow-up.
     func refreshClaudeIdentities(for sessionId: UUID) {
         guard Date() >= identityPausedUntil,
-              let session = sessions.first(where: { $0.id == sessionId }),
-              sandboxBackend(for: session).reportsHostRegistryIdentity else { return }
+              let session = sessions.first(where: { $0.id == sessionId }), session.agent == .claude,
+              currentSandbox(for: session).reportsHostRegistryIdentity,
+              mayBeClaude(terminalSessions[sessionId]) else { return }
         guard identityRefresh == nil else {
             identityRefreshRequested = true
             return
@@ -353,10 +403,16 @@ final class AppState: ObservableObject {
     /// reason its transcript is readable at all. `.dockerSbx` shares nothing of
     /// ~/.claude and is excluded.
     func adoptClaudeIdentities(_ agents: [ClaudeAgent]) {
-        for session in sessions {
-            let backend = sandboxBackend(for: session)
+        // A guess gives way: whoever is in that conversation gets it below.
+        for i in sessions.indices where guessedConversations.contains(sessions[i].id)
+            && agents.contains(where: { isSame($0.sessionId, sessions[i].agentSessionId) }) {
+            guessedConversations.remove(sessions[i].id)
+            sessions[i].agentSessionId = nil
+        }
+        for session in sessions where session.agent == .claude {
+            let backend = currentSandbox(for: session)
             guard backend.reportsHostRegistryIdentity,
-                  let terminal = terminalSessions[session.id] else { continue }
+                  let terminal = terminalSessions[session.id], mayBeClaude(terminal) else { continue }
 
             // Ambiguous means two claudes under one directory (a split
             // terminal, or one the user started by hand). Canopy cannot know
@@ -364,8 +420,8 @@ final class AppState: ObservableObject {
             // transcript -- so keep the existing behaviour.
             guard case .one(let agent) = ClaudeAgentsService.agent(
                 forWorktree: session.workingDirectory, in: agents,
-                preferring: terminal.adoptedClaudeProcess
-            ) else { continue }
+                preferring: terminal.adoptedClaudeProcess, holding: session.agentSessionId
+            ), !isHeld(agent.sessionId, besides: session.id), !isAnothers(agent, than: session.id) else { continue }
 
             // Fill in a missing id only -- never replace one we already have.
             // Overwriting would reintroduce exactly the hijack loadSessions
@@ -384,11 +440,18 @@ final class AppState: ObservableObject {
             // always launched with `--session-id`, so it has nothing to adopt,
             // and taking an id from an entry whose process we cannot verify is
             // the hijack the never-overwrite rule exists to stop.
-            if session.claudeSessionId == nil, isOurs,
+            if session.agentSessionId == nil, isOurs,
                backend.reportsToHostAgentRegistry {
                 terminal.adoptedClaudeProcess = agent.processIdentity
-                assignClaudeSessionId(agent.sessionId, to: session.id)
-            } else if session.claudeSessionId == agent.sessionId, isOurs,
+                assignConversationId(agent.sessionId, to: session.id)
+            } else if terminal.adoptedClaudeProcess == nil, isOurs, backend.reportsToHostAgentRegistry,
+                      let process = agent.processIdentity, let pid = pid_t(exactly: process.pid),
+                      terminal.foreground() == .program(pid) {
+                // Cleared before Canopy had asked once. It is in front of this
+                // tab's terminal, so it is this tab's under any id.
+                terminal.adoptedClaudeProcess = process
+                assignConversationId(agent.sessionId, to: session.id)
+            } else if session.agentSessionId == agent.sessionId, isOurs,
                       terminal.adoptedClaudeProcess == nil {
                 // Nothing to adopt -- we already hold this id, because
                 // loadSessions restored it and the tab launched
@@ -410,8 +473,18 @@ final class AppState: ObservableObject {
                 // ownership of, so it is not the hijack the never-overwrite
                 // rule exists to stop -- that is a *different* claude in the
                 // same directory, which fails on pid or start time.
-                assignClaudeSessionId(agent.sessionId, to: session.id)
+                assignConversationId(agent.sessionId, to: session.id)
             }
+        }
+    }
+
+    /// Whether this Claude is in another tab: known as that tab's, or in front
+    /// there. With two tabs on one folder nothing else tells them apart.
+    private func isAnothers(_ agent: ClaudeAgent, than sessionId: UUID) -> Bool {
+        guard let process = agent.processIdentity else { return false }
+        return terminalSessions.contains { id, terminal in
+            id != sessionId && (terminal.adoptedClaudeProcess == process
+                || pid_t(exactly: process.pid).map { terminal.foreground() == .program($0) } == true)
         }
     }
 
@@ -477,14 +550,15 @@ final class AppState: ObservableObject {
     /// documents.
     func refreshActiveSessionContext() async {
         guard let session = activeSession,
-              let claudeSessionId = session.claudeSessionId else {
+              let claudeSessionId = session.agentSessionId else {
             activeSessionContext = nil
             return
         }
         let sessionId = session.id
         let path = ClaudeTranscriptLoader.sessionFilePath(
             workingDirectory: session.workingDirectory,
-            sessionId: claudeSessionId
+            sessionId: claudeSessionId,
+            claudeFolder: agentEnvironment?.folder(.claude) ?? ClaudeSessionFinder.standardClaudeFolder
         )
 
         // Off the main actor: this runs on a timer and touches the filesystem,
@@ -518,7 +592,7 @@ final class AppState: ObservableObject {
         // file would sail through an activeSessionId check and republish the
         // dead conversation's numbers over the reset.
         guard activeSessionId == sessionId,
-              sessions.first(where: { $0.id == sessionId })?.claudeSessionId == claudeSessionId
+              sessions.first(where: { $0.id == sessionId })?.agentSessionId == claudeSessionId
         else { return }
 
         activeSessionContext = context
@@ -642,7 +716,7 @@ final class AppState: ObservableObject {
             case .orderedAscending:
                 let displayVersion = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
                 updateStatus = .available(version: displayVersion, url: release.htmlUrl)
-                if !NSApp.isActive {
+                if !NSApplication.shared.isActive {
                     NotificationService.shared.postUpdateAvailable(version: displayVersion)
                 }
             case .orderedSame, .orderedDescending:
@@ -687,17 +761,22 @@ final class AppState: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.message = "Choose working directory for the new session"
         panel.prompt = "Open"
+        let choice = PanelAgentChoice(settings.defaultAgent)
+        panel.accessoryView = NSHostingView(rootView: PanelAgentPicker(
+            choice: choice,
+            choices: AgentChoice.all(in: agentEnvironment, sandbox: settings.sandboxBackend, saved: settings.defaultAgent)))
+        panel.isAccessoryViewDisclosed = true
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                self?.createSession(directory: url.path)
+                self?.createSession(directory: url.path, agent: choice.agent)
             }
         }
     }
 
     /// Creates a plain session in the given directory.
     /// Auto-names tabs as "reponame-branchname" when inside a git repo.
-    func createSession(name: String? = nil, directory: String? = nil) {
+    func createSession(name: String? = nil, directory: String? = nil, projectId: UUID? = nil, agent: AgentKind? = nil) {
         let workDir = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
         let index = sessions.count + 1
 
@@ -708,7 +787,10 @@ final class AppState: ObservableObject {
             finalName = "Session \(index)"
         }
 
-        let session = SessionInfo(name: finalName, workingDirectory: workDir)
+        let project = projects.first { $0.id == projectId }
+        let session = SessionInfo(
+            name: finalName, workingDirectory: workDir, projectId: project?.id,
+            agent: agent ?? project?.agent ?? settings.defaultAgent)
         withAnimation(.easeOut(duration: 0.25)) {
             if tabSortMode == .manual {
                 sessions.append(session)
@@ -748,205 +830,38 @@ final class AppState: ObservableObject {
     /// 5. Launches a terminal session in the worktree
     /// Creates a session in an existing worktree directory (no git worktree
     /// add), resuming the most recent Claude session found for it.
-    /// `sandboxBackend` and `claudeFlags` both nil = inherit project/global,
+    /// `agent`, `sandboxBackend` and `agentFlags` nil = inherit project/global,
     /// like everywhere else. For flags, nil ("inherit") and "" ("no flags")
     /// are deliberately different values.
-    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, claudeFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) {
-        let sessionId = ClaudeSessionFinder.findLatestSessionId(for: worktreePath)
+    @discardableResult
+    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, agent: AgentKind? = nil, agentFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) -> UUID {
+        let agent = agent ?? project.agent ?? settings.defaultAgent
+        let sessionId = agent == .claude ? latestClaudeConversation(in: worktreePath) : nil
         let session = SessionInfo(
             name: branch ?? "session",
             workingDirectory: worktreePath,
             projectId: project.id,
             branchName: branch,
             worktreePath: worktreePath,
-            claudeSessionId: sessionId,
-            claudeFlags: claudeFlags,
+            agent: agent,
+            agentSessionId: sessionId,
+            agentFlags: agentFlags,
             sandboxBackend: sandboxBackend
         )
+        if sessionId != nil { guessedConversations.insert(session.id) }
         sessions.append(session)
         saveSessions()
+        return session.id
     }
 
-    /// Resolves the sandbox backend for a session:
-    /// session override → project override → global setting.
-    func sandboxBackend(for session: SessionInfo) -> SandboxBackend {
-        if let override = session.sandboxBackend {
-            return override
-        }
-        if let project = projects.first(where: { $0.id == session.projectId }) {
-            return project.resolvedSandboxBackend(globalSettings: settings)
-        }
-        return settings.sandboxBackend
-    }
-
-    /// Builds the claude command for a session. The backend comes from the
-    /// per-session resolution above; flags and image resolve through the
-    /// normal project → global chain.
-    ///
-    /// Worktree sessions additionally mount the project's main repository:
-    /// the worktree's `.git` file points there, so git inside the container
-    /// is broken without it. Only for real worktrees -- a worktree is never
-    /// inside the repo, so the mounts can't overlap (overlapping virtiofs
-    /// mounts are silently dropped or hang the VM).
-    /// Host paths a session needs mounted beyond its own working directory.
-    ///
-    /// Worktree sessions get the project's MAIN repository: a worktree's
-    /// `.git` file points there, so without it every git operation inside a
-    /// sandbox fails. Only for real worktrees, and never when it resolves to
-    /// the working directory itself -- overlapping mounts are silently
-    /// dropped or hang the VM.
-    func extraMountPaths(for session: SessionInfo) -> [String] {
-        guard session.worktreePath != nil,
-              let repoPath = projects.first(where: { $0.id == session.projectId })?.repositoryPath,
-              // /tmp vs /private/tmp spellings of the same directory must not
-              // produce a duplicate mount.
-              SandboxBackend.realResolvedPath(repoPath)
-                  != SandboxBackend.realResolvedPath(session.workingDirectory)
-        else { return [] }
-        return [repoPath]
-    }
-
-    /// Every flag the session actually launches with, including the ones
-    /// Canopy injects rather than the user configuring them.
-    ///
-    /// This is what Session Info shows. `resolvedClaudeFlags` alone would
-    /// under-report: a worktree session also gets `--add-dir <main repo>`,
-    /// so the sheet could read "None" for a command that carries flags.
-    func effectiveClaudeFlags(for session: SessionInfo) -> String {
-        // Mounting the main repo fixes the filesystem, but Claude Code's own
-        // tool boundary is cwd-scoped independently of what is mounted:
-        // verified on CLI 2.1.224, reading a main-repo file from a worktree
-        // session under `--permission-mode manual` is refused outright.
-        var flags = resolvedClaudeFlags(for: session)
-        // Not with sbx, which starts Claude without permission checks. There
-        // the flag only makes Claude ask, at every start and with "No" chosen,
-        // whether to trust the folder.
-        guard sandboxBackend(for: session) != .dockerSbx else { return flags }
-        for path in extraMountPaths(for: session) {
-            let resolved = SandboxBackend.realResolvedPath(path)
-            if !resolved.isEmpty {
-                flags += " --add-dir \(SandboxBackend.shellSingleQuoted(resolved))"
-            }
-        }
-        return flags
-    }
-
-    func claudeCommand(for session: SessionInfo) -> String {
-        let project = projects.first { $0.id == session.projectId }
-        let extraMounts = extraMountPaths(for: session)
-        return sandboxBackend(for: session).claudeCommand(
-            claudeFlags: effectiveClaudeFlags(for: session),
-            sbxFlags: project?.sbxFlags ?? settings.sbxFlags,
-            containerImage: project?.containerImage ?? settings.containerImage,
-            containerFlags: project?.containerFlags ?? settings.containerFlags,
-            extraMountPaths: extraMounts,
-            disableAltScreen: settings.disableAltScreen,
-            vmName: vm(for: session)?.name
-        )
-    }
-
-    /// The VM this session's agent runs in, which ends only when Canopy stops
-    /// it. nil when there is none, or when the person's own flags name it.
-    func vm(for session: SessionInfo) -> SessionVM? {
-        let project = projects.first { $0.id == session.projectId }
-        let backend = sandboxBackend(for: session)
-        switch backend {
-        case .off, .claudeNative:
-            return nil
-        case .appleContainer:
-            guard !(project?.containerFlags ?? settings.containerFlags).contains("--name") else { return nil }
-            return SessionVM(backend: backend, name: SandboxBackend.containerName(for: session.id))
-        case .dockerSbx:
-            guard !(project?.sbxFlags ?? settings.sbxFlags).contains("--name") else { return nil }
-            // A second tab on the same folder gets its own, because stopping
-            // a sandbox ends every agent in it.
-            let taken = terminalSessions.filter { $0.key != session.id }.compactMap { $0.value.vm?.name }
-            let first = SandboxBackend.dockerSandboxName(for: session.workingDirectory)
-            var name = first, count = 1
-            while taken.contains(name) { count += 1; name = "\(first)-\(count)" }
-            return SessionVM(backend: backend, name: name)
-        }
-    }
-
-    /// The full command used to launch `claude` for a session, plus the
-    /// Claude session ID this call newly assigned (nil when none was).
-    ///
-    /// This lived inside a SwiftUI `.onAppear`, where it could not be tested.
-    /// It also carries three rules that are easy to get wrong:
-    ///
-    /// 1. `--session-id` and `--resume` are mutually exclusive absent
-    ///    `--fork-session`, so exactly one is emitted.
-    /// 2. Reusing a session ID in the same project directory aborts the CLI
-    ///    ("Session ID <id> is already in use"). An app restart re-runs this
-    ///    path with the same persisted `SessionInfo.id`, so once an id is
-    ///    known the flags must swap to `--resume`.
-    /// 3. `claudeSessionId` is decoded straight from sessions.json and gets
-    ///    interpolated into a shell command. The discovery path validates it
-    ///    as a UUID; this one must too, or a junk value reaches the shell.
-    ///
-    /// The id is seeded from `SessionInfo.id` -- already a stable persisted
-    /// per-tab UUID -- so there is no new Codable field and no migration.
-    /// Uniqueness is scoped per project directory, so reuse across worktrees
-    /// is a non-issue.
-    func claudeLaunchCommand(for session: SessionInfo) -> (command: String, assignedId: String?) {
-        var command = claudeCommand(for: session)
-        let backend = sandboxBackend(for: session)
-        var assignedId: String?
-
-        // Skipped for sbx -- its session files live inside the microVM, where
-        // `transcriptExists` cannot see them.
-        // The Apple container backend mounts ~/.claude from the host.
-        if backend.supportsResume {
-            if let existing = session.claudeSessionId, UUID(uuidString: existing) != nil,
-               Self.transcriptExists(for: session, claudeSessionId: existing) {
-                command += " --resume \(existing)"
-            } else {
-                if let junk = session.claudeSessionId {
-                    NSLog("Canopy: discarding unusable claudeSessionId %@ for session %@",
-                          junk, session.id.uuidString)
-                }
-                // Seeded from SessionInfo.id so no new Codable field is
-                // needed -- but only while that id is still free. If its
-                // transcript already exists (an earlier launch used it, and
-                // the persisted id has since moved on) reusing it would abort
-                // with "Session ID ... is already in use".
-                let seed = session.id.uuidString
-                let fresh = Self.transcriptExists(for: session, claudeSessionId: seed)
-                    ? UUID().uuidString
-                    : seed
-                command += " --session-id \(fresh)"
-                assignedId = fresh
-            }
-        }
-
-        if let nameFlag = session.claudeNameFlag {
-            command += " \(nameFlag)"
-        }
-        return (command, assignedId)
-    }
-
-    /// Whether the transcript an id names actually exists on disk.
-    ///
-    /// `claude --resume <unknown-id>` prints "No conversation found with
-    /// session ID: <id>" and exits, so the tab never starts claude at all.
-    /// Canopy can bank an unusable id by its own hand: the id is persisted
-    /// before the command is sent, but a failed sandbox preflight echoes a
-    /// warning INSTEAD of running claude, so nothing ever creates the session.
-    /// Mirrors the check TranscriptSheet.computeJSONLPath already makes.
-    private static func transcriptExists(for session: SessionInfo, claudeSessionId: String) -> Bool {
-        FileManager.default.fileExists(atPath: ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: session.workingDirectory,
-            sessionId: claudeSessionId
-        ))
-    }
-
-    /// Records an assigned Claude session ID. Must be called before the
+    /// Records the conversation a tab is on. For an id Canopy chose, before the
     /// command is actually sent: a crash in between would otherwise leave a
     /// session file on disk that the next launch collides with.
-    func assignClaudeSessionId(_ claudeSessionId: String, to sessionId: UUID) {
+    func assignConversationId(_ claudeSessionId: String, to sessionId: UUID) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }),
-              sessions[index].claudeSessionId != claudeSessionId else { return }
-        sessions[index].claudeSessionId = claudeSessionId
+              sessions[index].agentSessionId != claudeSessionId else { return }
+        sessions[index].agentSessionId = claudeSessionId
+        guessedConversations.remove(sessionId)
         saveSessions()
 
         // The status bar reads the transcript this id names, and the id is
@@ -962,23 +877,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The `claude` flags a session runs with: session → project → global,
-    /// mirroring sandboxBackend(for:). `??` and not a blank check -- a session
-    /// that explicitly sets "" means "no flags", which differs from inheriting.
-    ///
-    /// This is only the configured chain. Canopy also injects flags of its
-    /// own (`--add-dir` for worktree sessions), so what a session actually
-    /// launches with is `effectiveClaudeFlags(for:)` -- use that for display.
-    func resolvedClaudeFlags(for session: SessionInfo) -> String {
-        let project = projects.first { $0.id == session.projectId }
-        return session.claudeFlags ?? project?.claudeFlags ?? settings.claudeFlags
-    }
-
     func createWorktreeSession(
         project: Project,
         branchName: String,
         baseBranch: String,
-        claudeFlags: String? = nil,
+        agent: AgentKind? = nil,
+        agentFlags: String? = nil,
         sandboxBackend: SandboxBackend? = nil
     ) async throws {
         worktreeSetupInProgress = true
@@ -1041,7 +945,9 @@ final class AppState: ObservableObject {
                 projectId: project.id,
                 branchName: branchName,
                 worktreePath: worktreePath,
-                claudeFlags: claudeFlags,
+                agent: agent ?? project.agent ?? settings.defaultAgent,
+                agentFlags: agentFlags,
+                baseBranch: baseBranch,
                 sandboxBackend: sandboxBackend
             )
             withAnimation(.easeOut(duration: 0.25)) {
@@ -1181,7 +1087,10 @@ final class AppState: ObservableObject {
         )
     }
 
+    /// Closes the project's sessions with it. Without their project they would
+    /// leave the sidebar and lose its sandbox setting, but keep running.
     func removeProject(id: UUID) {
+        for session in sessions where session.projectId == id { performCloseSession(id: session.id) }
         projects.removeAll { $0.id == id }
         saveProjects()
     }
@@ -1195,54 +1104,69 @@ final class AppState: ObservableObject {
 
     // MARK: - Persistence
 
-    /// Projects are saved to <configDir>/projects.json
-    private var projectsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("projects.json")
+    private var sessionsFile: StateFile<LossyArray<SessionInfo>> { StateFile("sessions", label: "tabs", configDir: configDir) }
+    private var projectsFile: StateFile<LossyArray<Project>> { StateFile("projects", label: "projects", configDir: configDir) }
+    private var promptsFile: StateFile<LossyArray<SavedPrompt>> { StateFile("prompts", label: "prompts", configDir: configDir) }
+    private var settingsFile: StateFile<CanopySettings> { StateFile("settings", label: "settings", configDir: configDir) }
+
+    /// Shown to the user when settings cannot be written.
+    var settingsFilePath: String { settingsFile.path }
+
+    /// Nil when nothing was saved yet.
+    private func load<Value>(_ file: StateFile<Value>) -> Value? {
+        unreadableFiles.remove(file.path)
+        switch file.load() {
+        case .none:
+            return nil
+        case .value(let value):
+            return value
+        case .recovered(let value, let copy):
+            report("Some of your \(file.label) could not be read. The damaged file is kept at \(copy).")
+            return value
+        case .failed(let reason):
+            unreadableFiles.insert(file.path)
+            report("Canopy could not read your \(file.label), and won't save changes to them until it can. \(reason)")
+            return .afterLosingEverything
+        }
     }
 
-    private var sessionsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("sessions.json")
+    @discardableResult
+    private func save<Value>(_ value: Value, to file: StateFile<Value>) -> Bool {
+        guard !unreadableFiles.contains(file.path) else { return false }
+        let problem = "Canopy could not save your \(file.label)."
+        do {
+            try file.save(value)
+            stateProblem = stateProblem?.components(separatedBy: "\n").filter { !$0.hasPrefix(problem) }.joined(separator: "\n")
+            if stateProblem?.isEmpty == true { stateProblem = nil }
+            return true
+        } catch {
+            NSLog("Canopy: failed to write %@ (%@)", file.path, "\(error)")
+            report("\(problem) \(error.localizedDescription)")
+            return false
+        }
     }
 
-    /// Settings live in the same injected dir as sessions and projects, so a
-    /// temp config dir isolates all three. Not private: SettingsView writes
-    /// through this rather than the global default path.
-    var settingsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("settings.json")
+    private func report(_ problem: String) {
+        let known = stateProblem?.components(separatedBy: "\n") ?? []
+        guard !known.contains(problem) else { return }
+        stateProblem = (known + [problem]).joined(separator: "\n")
     }
 
-    private var promptsFilePath: String {
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("prompts.json")
+    /// Returns false when the settings could not be written, and then changes
+    /// nothing: someone who picked a sandbox must not find out at the next
+    /// launch that it was never saved.
+    func saveSettings(_ new: CanopySettings) -> Bool {
+        guard save(new, to: settingsFile) else { return false }
+        settings = new
+        return true
     }
 
     func loadPrompts() {
-        let path = promptsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Back up before decoding so a corrupt prompt library is preserved
-        // rather than silently dropped and overwritten with [] on the next save.
-        let backupPath = (path as NSString).deletingPathExtension + ".backup.json"
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard let decoded = try? JSONDecoder().decode([SavedPrompt].self, from: data) else {
-            NSLog("Canopy: prompts.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
-        prompts = decoded
+        if let saved = load(promptsFile) { prompts = saved.elements }
     }
 
     func savePrompts() {
-        guard let data = try? JSONEncoder().encode(prompts) else { return }
-        // Atomic write so a crash mid-write can't corrupt the file (which would
-        // then decode to nothing and be lost on the next save).
-        do {
-            try data.write(to: URL(fileURLWithPath: promptsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", promptsFilePath, "\(error)")
-        }
+        save(LossyArray(prompts), to: promptsFile)
     }
 
     func sendPrompt(_ prompt: SavedPrompt, to session: SessionInfo) {
@@ -1254,7 +1178,13 @@ final class AppState: ObservableObject {
             projectName: project?.name,
             dir: dir
         )
-        terminalSessions[session.id]?.sendCommand(resolved)
+        // Only to a program that says it is an agent. A shell would run it as
+        // commands, and a branch name that someone else chose can be in it.
+        guard terminalSessions[session.id]?.sendPrompt(resolved) == true else {
+            let needs = session.agent == .claude ? " Claude Code says so from version 2.1.295." : ""
+            report("No agent says it is running in “\(session.name)”, so the prompt was not sent.\(needs)")
+            return
+        }
     }
 
     /// Finds a live session whose worktree is the same on-disk location as
@@ -1269,65 +1199,39 @@ final class AppState: ObservableObject {
 
     func saveSessions() {
         guard !isTerminating else { return }
-        guard let data = try? JSONEncoder().encode(sessions) else {
-            NSLog("Canopy: failed to encode sessions for persistence")
-            return
-        }
-        // Atomic: a crash mid-write must not corrupt the file (a corrupt
-        // file decodes as no sessions, and the next save makes that final).
-        do {
-            try data.write(to: URL(fileURLWithPath: sessionsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", sessionsFilePath, "\(error)")
-        }
+        // A guess is not saved: the next run would take it for a fact.
+        save(LossyArray(sessions.map { session in
+            var session = session
+            if guessedConversations.contains(session.id) { session.agentSessionId = nil }
+            return session
+        }), to: sessionsFile)
     }
 
     /// Save sessions and mark as terminating so cleanup doesn't overwrite the file.
     func saveSessionsBeforeTermination() {
-        guard let data = try? JSONEncoder().encode(sessions) else { return }
-        try? data.write(to: URL(fileURLWithPath: sessionsFilePath), options: .atomic)
+        // Quitting before the tabs were loaded must not save "no tabs".
+        if didLoadSessions || !sessions.isEmpty { saveSessions() }
         isTerminating = true
     }
 
     func loadSessions() {
-        let path = sessionsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Backup before decoding, like projects.json -- if this file is
-        // corrupt, the next save would otherwise overwrite it with [].
-        let backupPath = (path as NSString).deletingPathExtension + ".backup.json"
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard var decoded = try? JSONDecoder().decode([SessionInfo].self, from: data) else {
-            NSLog("Canopy: sessions.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
+        didLoadSessions = true
+        guard let decoded = load(sessionsFile)?.elements else { return }
+        sessions = decoded
         // Fill in missing Claude session IDs from disk -- never overwrite one
         // we already have. An established id is user data: the newest-mtime
         // heuristic cannot tell which conversation belongs to which tab, so an
         // unrelated `claude` run in the same directory would otherwise hijack
         // the tab and get `--resume`d into on the next launch.
-        for i in decoded.indices where decoded[i].claudeSessionId == nil {
-            decoded[i].claudeSessionId = ClaudeSessionFinder.findLatestSessionId(
-                for: decoded[i].workingDirectory
-            )
+        for i in sessions.indices where sessions[i].agent == .claude && sessions[i].agentSessionId == nil {
+            sessions[i].agentSessionId = latestClaudeConversation(in: sessions[i].workingDirectory)
+            if sessions[i].agentSessionId != nil { guessedConversations.insert(sessions[i].id) }
         }
-        sessions = decoded
         activeSessionId = sessions.first?.id
     }
 
     func loadProjects() {
-        let path = projectsFilePath
-        guard let data = FileManager.default.contents(atPath: path) else { return }
-        // Back up BEFORE decoding so a corrupt file is preserved: a failed
-        // decode followed by the next save would otherwise overwrite it with [],
-        // permanently losing every project's repo path and worktree config.
-        let backupPath = (configDir as NSString).appendingPathComponent("projects.backup.json")
-        try? FileManager.default.removeItem(atPath: backupPath)
-        try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
-        guard let decoded = try? JSONDecoder().decode([Project].self, from: data) else {
-            NSLog("Canopy: projects.json failed to decode; previous content kept at %@", backupPath)
-            return
-        }
+        guard let decoded = load(projectsFile)?.elements else { return }
 
         projects = decoded
         // Auto-assign colors to projects that predate the color system
@@ -1344,28 +1248,16 @@ final class AppState: ObservableObject {
     }
 
     private func saveProjects() {
-        guard let data = try? JSONEncoder().encode(projects) else { return }
-        // Atomic write so a crash mid-write can't corrupt the file (which would
-        // then decode to nothing and be lost on the next save).
-        do {
-            try data.write(to: URL(fileURLWithPath: projectsFilePath), options: .atomic)
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", projectsFilePath, "\(error)")
-        }
+        save(LossyArray(projects), to: projectsFile)
     }
 
-    // MARK: - Activity Data Pre-loading
+    // MARK: - Usage
 
-    /// Indexes all Claude Code JSONL files in the background at startup.
-    func preloadActivityData() {
-        activityIndexing = true
-        Task.detached(priority: .utility) {
-            let result = ActivityDataService.loadData()
-            await MainActor.run {
-                self.cachedActivityResult = result
-                self.activityIndexing = false
-            }
-        }
+    /// Counts what has changed since the last time, unless that is recent.
+    func refreshUsage(ifOlderThan age: TimeInterval = 120) async {
+        if let usageUpdatedAt, Date().timeIntervalSince(usageUpdatedAt) < age { return }
+        await usage.refresh(in: await loadAgentEnvironment())
+        usageUpdatedAt = Date()
     }
 }
 
@@ -1416,21 +1308,67 @@ struct SessionInfo: Identifiable, Codable {
         return sanitized.isEmpty ? nil : sanitized
     }
 
-    /// Claude Code session ID to resume (UUID from ~/.claude/projects/).
-    /// When set, Claude is started with `--resume <id>`.
-    var claudeSessionId: String?
+    /// The agent this session runs. Chosen when it is created, so a change of
+    /// default never turns an existing tab into another agent.
+    var agent: AgentKind
+    var agentName: String { agent.displayName }
+
+    /// The agent's own id for the conversation this tab is on. When it still
+    /// exists, the next launch resumes it.
+    var agentSessionId: String?
 
     /// Per-session sandbox override chosen at creation time.
     /// nil = inherit the project/global setting.
-    var sandboxBackend: SandboxBackend?
+    var sandboxChoice: SandboxChoice?
 
-    /// Per-session `claude` flags chosen at creation time, mirroring the
+    var sandboxBackend: SandboxBackend? {
+        get { sandboxChoice?.backend }
+        set { sandboxChoice = newValue.map { SandboxChoice($0) } }
+    }
+
+    /// Set when the saved sandbox is not one this version can run.
+    var unknownSandbox: String? { sandboxChoice?.unknownName }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, workingDirectory, createdAt, projectId, branchName, worktreePath
+        case agent, agentSessionId, agentFlags, baseBranch
+        case sandboxChoice = "sandboxBackend"
+    }
+
+    /// Names from when every session ran Claude. Decode-only.
+    private enum LegacyCodingKeys: String, CodingKey {
+        case claudeSessionId, claudeFlags
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
+        branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
+        worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath)
+        agent = try container.decodeIfPresent(AgentKind.self, forKey: .agent) ?? .claude
+        agentSessionId = try container.decodeIfPresent(String.self, forKey: .agentSessionId)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeSessionId)
+        agentFlags = try container.decodeIfPresent(String.self, forKey: .agentFlags)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeFlags)
+        baseBranch = try container.decodeIfPresent(String.self, forKey: .baseBranch)
+        sandboxChoice = try container.decodeIfPresent(SandboxChoice.self, forKey: .sandboxChoice)
+    }
+
+    /// Per-session flags for the agent chosen at creation time, mirroring the
     /// sandbox override's session → project → global chain.
     ///
     /// nil (inherit) and "" (explicitly no flags) are DIFFERENT: collapsing
     /// them with `?? ""` reintroduces the bug ClaudeOverrideDefaults exists to
     /// prevent, where a seeded value silently becomes an override.
-    var claudeFlags: String?
+    var agentFlags: String?
+
+    /// The branch this session's worktree was created from.
+    var baseBranch: String?
 
     init(
         id: UUID = UUID(),
@@ -1439,8 +1377,10 @@ struct SessionInfo: Identifiable, Codable {
         projectId: UUID? = nil,
         branchName: String? = nil,
         worktreePath: String? = nil,
-        claudeSessionId: String? = nil,
-        claudeFlags: String? = nil,
+        agent: AgentKind = .claude,
+        agentSessionId: String? = nil,
+        agentFlags: String? = nil,
+        baseBranch: String? = nil,
         sandboxBackend: SandboxBackend? = nil,
         createdAt: Date = Date()
     ) {
@@ -1450,9 +1390,11 @@ struct SessionInfo: Identifiable, Codable {
         self.projectId = projectId
         self.branchName = branchName
         self.worktreePath = worktreePath
-        self.claudeSessionId = claudeSessionId
-        self.claudeFlags = claudeFlags
-        self.sandboxBackend = sandboxBackend
+        self.agent = agent
+        self.agentSessionId = agentSessionId
+        self.agentFlags = agentFlags
+        self.baseBranch = baseBranch
+        self.sandboxChoice = sandboxBackend.map { SandboxChoice($0) }
         self.createdAt = createdAt
     }
 }

@@ -40,6 +40,9 @@ enum SandboxBackend: String, Codable {
         #"{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}"#
     }
 
+    /// Runs the agent in a virtual machine, which brings its own copy of it.
+    var usesVM: Bool { self == .dockerSbx || self == .appleContainer }
+
     /// Human-readable name, so the four sandbox pickers and Session Info
     /// stop each carrying their own copy of these strings -- that duplication
     /// is why `.claudeNative` reached only two of the four pickers.
@@ -187,7 +190,9 @@ enum SandboxBackend: String, Codable {
                 // resolve or the in-container path won't match .git contents.
                 let resolved = Self.realResolvedPath(path)
                 if !resolved.isEmpty {
-                    run += #" --volume "\#(resolved)":"\#(resolved)""#
+                    // Single quotes: in double ones a folder named `$(…)`
+                    // would be run by the shell this is typed into.
+                    run += " --volume \(Self.shellSingleQuoted("\(resolved):\(resolved)"))"
                 }
             }
             // .gitconfig is read-only: a sandboxed agent writing an alias or
@@ -268,6 +273,37 @@ enum SandboxBackend: String, Codable {
     }
 }
 
+/// A sandbox choice as it is saved: one this version knows, or the name of one it
+/// does not. An unknown name is kept and written back. Reading it as "no sandbox"
+/// would start an agent unprotected after going back to an older version.
+struct SandboxChoice: Codable, Hashable, Sendable {
+    let backend: SandboxBackend?
+    let unknownName: String?
+
+    /// Stands for a saved value that is not even a name.
+    static let unreadable = SandboxChoice(name: "unreadable")
+
+    init(_ backend: SandboxBackend) {
+        self.backend = backend
+        unknownName = nil
+    }
+
+    private init(name: String) {
+        backend = SandboxBackend(rawValue: name)
+        unknownName = backend == nil ? name : nil
+    }
+
+    init(from decoder: Decoder) throws {
+        let name = try? decoder.singleValueContainer().decode(String.self)
+        self = name.map(Self.init(name:)) ?? .unreadable
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(backend?.rawValue ?? unknownName ?? "")
+    }
+}
+
 /// A virtual machine that one tab's agent runs in. It outlives the command that
 /// started it, so Canopy has to stop it by name.
 struct SessionVM: Equatable, Sendable {
@@ -279,13 +315,22 @@ struct SessionVM: Equatable, Sendable {
     }
 }
 
-/// App-wide settings persisted to ~/.config/canopy/settings.json.
-struct CanopySettings: Codable {
+/// App-wide settings, saved by `AppState` through `StateFile`.
+struct CanopySettings: SavedValue {
     /// Automatically run `claude` when opening a new terminal session.
     var autoStartClaude: Bool
 
-    /// Default CLI flags passed to `claude` on auto-start.
-    var claudeFlags: String
+    /// The agent new sessions run, unless their project names another.
+    var defaultAgent: AgentKind = .claude
+
+    /// Flags passed to each agent at launch, by agent name. Dictionary keys are
+    /// plain text so that an agent this version does not know is kept.
+    var agentFlags = ["claude": "--permission-mode auto"]
+
+    var claudeFlags: String {
+        get { agentFlags["claude"] ?? "" }
+        set { agentFlags["claude"] = newValue }
+    }
 
     /// Whether to ask for confirmation before closing a session.
     var confirmBeforeClosing: Bool
@@ -316,7 +361,15 @@ struct CanopySettings: Codable {
     var checkForUpdatesOnLaunch: Bool
 
     /// Which sandbox backend (if any) Claude Code sessions run inside.
-    var sandboxBackend: SandboxBackend
+    var sandboxChoice: SandboxChoice
+
+    var sandboxBackend: SandboxBackend {
+        get { sandboxChoice.backend ?? .off }
+        set { sandboxChoice = SandboxChoice(newValue) }
+    }
+
+    /// Set when the saved sandbox is not one this version can run.
+    var unknownSandbox: String? { sandboxChoice.unknownName }
 
     /// Additional flags passed to `sbx run` (e.g. "--memory 8g").
     var sbxFlags: String
@@ -347,7 +400,7 @@ struct CanopySettings: Codable {
 
     init(autoStartClaude: Bool = true, claudeFlags: String = "--permission-mode auto", confirmBeforeClosing: Bool = true, idePath: String = "/Applications/Cursor.app", terminalPath: String = "/System/Applications/Utilities/Terminal.app", notifyOnFinish: Bool = true, notifyOnNeedsInput: Bool = true, disableAltScreen: Bool = true, checkForUpdatesOnLaunch: Bool = true, sandboxBackend: SandboxBackend = .off, sbxFlags: String = "", containerImage: String = "canopy-claude", containerFlags: String = "", ghPath: String? = nil, sbxPath: String? = nil, containerPath: String? = nil) {
         self.autoStartClaude = autoStartClaude
-        self.claudeFlags = claudeFlags
+        agentFlags["claude"] = claudeFlags
         self.confirmBeforeClosing = confirmBeforeClosing
         self.idePath = idePath
         self.terminalPath = terminalPath
@@ -355,7 +408,7 @@ struct CanopySettings: Codable {
         self.notifyOnNeedsInput = notifyOnNeedsInput
         self.disableAltScreen = disableAltScreen
         self.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
-        self.sandboxBackend = sandboxBackend
+        self.sandboxChoice = SandboxChoice(sandboxBackend)
         self.sbxFlags = sbxFlags
         self.containerImage = containerImage
         self.containerFlags = containerFlags
@@ -374,47 +427,84 @@ struct CanopySettings: Codable {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? ""
     }
 
-    /// Key used by versions before the backend enum existed. Decode-only.
-    private enum LegacyCodingKeys: String, CodingKey {
-        case useSandbox
+    private enum CodingKeys: String, CodingKey {
+        case autoStartClaude, defaultAgent, agentFlags, confirmBeforeClosing, idePath, terminalPath
+        case notifyOnFinish, notifyOnNeedsInput, disableAltScreen, checkForUpdatesOnLaunch
+        case sandboxChoice = "sandboxBackend"
+        case sbxFlags, containerImage, containerFlags, ghPath, sbxPath, containerPath
     }
 
+    /// Keys of older versions: the sandbox before it was a choice, and Claude's
+    /// flags before there were other agents. Decode-only.
+    private enum LegacyCodingKeys: String, CodingKey {
+        case useSandbox, claudeFlags
+    }
+
+    /// Fields that held something unreadable and took their default. Not saved.
+    private(set) var lostPieces = 0
+
+    /// Nothing is known about the sandbox any more, so nothing starts until the
+    /// user chooses one. The plain defaults would mean "Off".
+    static var afterLosingEverything: CanopySettings {
+        var settings = CanopySettings()
+        settings.sandboxChoice = .unreadable
+        return settings
+    }
+
+    /// The lost save may be the one that turned the sandbox on.
+    var asBackup: CanopySettings {
+        guard sandboxBackend == .off else { return self }
+        var settings = self
+        settings.sandboxChoice = .unreadable
+        return settings
+    }
+
+    /// Each field is read on its own: one of the wrong type costs that field,
+    /// not every setting, and above all not the sandbox.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        autoStartClaude = try container.decodeIfPresent(Bool.self, forKey: .autoStartClaude) ?? true
-        claudeFlags = try container.decodeIfPresent(String.self, forKey: .claudeFlags) ?? "--permission-mode auto"
-        confirmBeforeClosing = try container.decodeIfPresent(Bool.self, forKey: .confirmBeforeClosing) ?? true
-        idePath = try container.decodeIfPresent(String.self, forKey: .idePath) ?? "/Applications/Cursor.app"
-        terminalPath = try container.decodeIfPresent(String.self, forKey: .terminalPath) ?? "/System/Applications/Utilities/Terminal.app"
-        notifyOnFinish = try container.decodeIfPresent(Bool.self, forKey: .notifyOnFinish) ?? true
-        // Absent in settings saved before this existed -> default on.
-        notifyOnNeedsInput = try container.decodeIfPresent(Bool.self, forKey: .notifyOnNeedsInput) ?? true
-        disableAltScreen = try container.decodeIfPresent(Bool.self, forKey: .disableAltScreen) ?? true
-        checkForUpdatesOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .checkForUpdatesOnLaunch) ?? true
-        if let raw = try container.decodeIfPresent(String.self, forKey: .sandboxBackend) {
-            // Tolerant of unknown rawValues (config written by a newer
-            // version): throwing here would fail the whole-file decode and
-            // load()'s fallback would silently factory-reset all settings.
-            let decodedBackend = SandboxBackend(rawValue: raw)
-            sandboxBackend = decodedBackend ?? .off
-            if decodedBackend == nil {
-                // Fail-safe direction, but not a silent one: a user who picked
-                // a sandbox and then downgraded Canopy ends up UNSANDBOXED,
-                // which is exactly what the save() return-value guard exists
-                // to prevent elsewhere.
-                NSLog("Canopy: unknown sandboxBackend %@ in settings; falling back to off (unsandboxed)", raw)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        var lost = 0
+        func read<T: Decodable, Key>(_ key: Key, in container: KeyedDecodingContainer<Key>) -> T? {
+            do {
+                return try container.decodeIfPresent(T.self, forKey: key)
+            } catch {
+                lost += 1
+                return nil
             }
-        } else {
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
-            let useSandbox = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox) ?? false
-            sandboxBackend = useSandbox ? .dockerSbx : .off
         }
-        sbxFlags = try container.decodeIfPresent(String.self, forKey: .sbxFlags) ?? ""
-        containerImage = try container.decodeIfPresent(String.self, forKey: .containerImage) ?? "canopy-claude"
-        containerFlags = try container.decodeIfPresent(String.self, forKey: .containerFlags) ?? ""
-        ghPath = try container.decodeIfPresent(String.self, forKey: .ghPath) ?? Self.detectCLI("gh")
-        sbxPath = try container.decodeIfPresent(String.self, forKey: .sbxPath) ?? Self.detectCLI("sbx")
-        containerPath = try container.decodeIfPresent(String.self, forKey: .containerPath) ?? Self.detectCLI("container")
+        func read<T: Decodable>(_ key: CodingKeys) -> T? { read(key, in: container) }
+        self.init(
+            autoStartClaude: read(.autoStartClaude) ?? true,
+            claudeFlags: read(.claudeFlags, in: legacy) ?? "--permission-mode auto",
+            confirmBeforeClosing: read(.confirmBeforeClosing) ?? true,
+            idePath: read(.idePath) ?? "/Applications/Cursor.app",
+            terminalPath: read(.terminalPath) ?? "/System/Applications/Utilities/Terminal.app",
+            notifyOnFinish: read(.notifyOnFinish) ?? true,
+            notifyOnNeedsInput: read(.notifyOnNeedsInput) ?? true,
+            disableAltScreen: read(.disableAltScreen) ?? true,
+            checkForUpdatesOnLaunch: read(.checkForUpdatesOnLaunch) ?? true,
+            sbxFlags: read(.sbxFlags) ?? "",
+            containerImage: read(.containerImage) ?? "canopy-claude",
+            containerFlags: read(.containerFlags) ?? "",
+            ghPath: read(.ghPath),
+            sbxPath: read(.sbxPath),
+            containerPath: read(.containerPath)
+        )
+        if let agent: AgentKind = read(.defaultAgent) { defaultAgent = agent }
+        if let flags: [String: String] = read(.agentFlags) { agentFlags.merge(flags) { $1 } }
+        if let choice: SandboxChoice = read(.sandboxChoice) {
+            sandboxChoice = choice
+            if choice == .unreadable { lost += 1 }
+        } else {
+            do {
+                sandboxBackend = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox) == true ? .dockerSbx : .off
+            } catch {
+                sandboxChoice = .unreadable
+                lost += 1
+            }
+        }
+        lostPieces = lost
     }
 
     /// The full command sent to the terminal when auto-starting.
@@ -427,50 +517,5 @@ struct CanopySettings: Codable {
             containerFlags: containerFlags,
             disableAltScreen: disableAltScreen
         )
-    }
-
-    // MARK: - Persistence
-
-    /// The real config file. Tests pass an explicit path instead so they
-    /// never clobber the user's settings.
-    private static var defaultFilePath: String {
-        let configDir = (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
-        try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
-        return (configDir as NSString).appendingPathComponent("settings.json")
-    }
-
-    static func load(from path: String = CanopySettings.defaultFilePath) -> CanopySettings {
-        guard let data = FileManager.default.contents(atPath: path) else {
-            return CanopySettings() // no file yet: defaults are correct
-        }
-        do {
-            return try JSONDecoder().decode(CanopySettings.self, from: data)
-        } catch {
-            // Corrupt file: returning defaults silently flattens the user's
-            // config (including turning sandboxing OFF). Keep the evidence.
-            NSLog("Canopy: settings.json failed to decode (%@); backing up to settings.json.corrupt", "\(error)")
-            try? FileManager.default.removeItem(atPath: path + ".corrupt")
-            try? FileManager.default.copyItem(atPath: path, toPath: path + ".corrupt")
-            return CanopySettings()
-        }
-    }
-
-    /// Returns false when the settings could not be written -- callers must
-    /// surface that: a user who picked a sandbox and "saved" must not
-    /// silently end up unsandboxed on next launch.
-    @discardableResult
-    func save(to path: String = CanopySettings.defaultFilePath) -> Bool {
-        guard let data = try? JSONEncoder().encode(self) else {
-            NSLog("Canopy: failed to encode settings")
-            return false
-        }
-        do {
-            // Atomic: a crash mid-write must not leave a truncated file.
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            return true
-        } catch {
-            NSLog("Canopy: failed to write %@ (%@)", path, "\(error)")
-            return false
-        }
     }
 }

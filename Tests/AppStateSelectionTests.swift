@@ -174,9 +174,9 @@ struct AppStateSelectionTests {
         let session = SessionInfo(
             name: "resume",
             workingDirectory: "/tmp",
-            claudeSessionId: "abc-123"
+            agentSessionId: "abc-123"
         )
-        #expect(session.claudeSessionId == "abc-123")
+        #expect(session.agentSessionId == "abc-123")
         #expect(!session.isWorktreeSession)
     }
 

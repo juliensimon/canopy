@@ -3,7 +3,7 @@ import Foundation
 @testable import Canopy
 
 /// Live context size is a *different reduction* over the same JSONL fields that
-/// `SessionCostService.parseTokenUsage` already reads. Cost sums every turn's
+/// `UsageService` counts. Usage sums every turn's
 /// `cache_read_input_tokens`; context is only the newest turn's. Conflating the
 /// two reports a number several times too large, so these tests pin the
 /// distinction rather than merely checking that some integer comes back.
@@ -30,8 +30,8 @@ struct SessionContextParsingTests {
 
     // MARK: - The last turn, not the sum
 
-    /// The whole reason this function exists next to `parseTokenUsage`. If
-    /// someone routes context through the cost parser, this fails: 100 is the
+    /// The whole reason this function exists next to the token counts. If
+    /// someone routes context through those, this fails: 100 is the
     /// newest turn, 160 is the running total, and only one of them is context.
     @Test func reportsTheNewestTurnNotTheRunningTotal() {
         let jsonl = [
@@ -385,12 +385,12 @@ struct SessionContextAppStateTests {
     /// Seeds a transcript where Claude Code would write one, for a working
     /// directory that exists nowhere else.
     private func makeWorkingDirWithTranscript(
-        claudeSessionId: String, lines: [String]
+        agentSessionId: String, lines: [String], home: AgentEnvironment
     ) throws -> String {
         let workingDirectory = NSTemporaryDirectory() + "canopy-ctx-wd-\(UUID().uuidString)"
         try fm.createDirectory(atPath: workingDirectory, withIntermediateDirectories: true)
         let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: claudeSessionId
+            workingDirectory: workingDirectory, sessionId: agentSessionId, claudeFolder: home.folder(.claude)
         )
         try fm.createDirectory(
             atPath: (transcript as NSString).deletingLastPathComponent,
@@ -400,33 +400,27 @@ struct SessionContextAppStateTests {
         return workingDirectory
     }
 
-    private func cleanUp(workingDirectory: String, claudeSessionId: String) {
-        let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: claudeSessionId
-        )
-        try? fm.removeItem(atPath: (transcript as NSString).deletingLastPathComponent)
-        try? fm.removeItem(atPath: workingDirectory)
-    }
-
     private let assistantLine = """
     {"type":"assistant","effort":"xhigh","message":{"role":"assistant","model":"claude-opus-5","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":700,"output_tokens":9}}}
     """
 
     @Test func activeSessionTranscriptPopulatesContext() async throws {
-        let claudeSessionId = UUID().uuidString
-        let workingDirectory = try makeWorkingDirWithTranscript(
-            claudeSessionId: claudeSessionId, lines: [assistantLine]
-        )
+        let agentSessionId = UUID().uuidString
         let configDir = tempConfigDir()
+        let home = AgentEnvironment(home: configDir)
+        let workingDirectory = try makeWorkingDirWithTranscript(
+            agentSessionId: agentSessionId, lines: [assistantLine], home: home
+        )
         defer {
-            cleanUp(workingDirectory: workingDirectory, claudeSessionId: claudeSessionId)
+            try? fm.removeItem(atPath: workingDirectory)
             try? fm.removeItem(atPath: configDir)
         }
 
         let state = AppState(configDir: configDir)
+        state.agentEnvironment = home
         state.createSession(name: "ctx", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
-        state.assignClaudeSessionId(claudeSessionId, to: state.sessions[0].id)
+        state.assignConversationId(agentSessionId, to: state.sessions[0].id)
 
         await state.refreshActiveSessionContext()
 
@@ -471,7 +465,7 @@ struct SessionContextAppStateTests {
         let state = AppState(configDir: configDir)
         state.createSession(name: "pending", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[0].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[0].id)
 
         await state.refreshActiveSessionContext()
 
@@ -508,7 +502,7 @@ struct SessionContextAppStateTests {
             model: "claude-opus-5", effort: "high", contextTokens: 400_000
         )
 
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[0].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[0].id)
 
         #expect(state.activeSessionContext == nil)
     }
@@ -527,7 +521,7 @@ struct SessionContextAppStateTests {
         let shown = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 1_234)
         state.activeSessionContext = shown
 
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[1].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[1].id)
 
         #expect(state.activeSessionContext == shown)
     }
@@ -548,7 +542,7 @@ struct SessionContextAppStateTests {
         let tab = state.sessions[0].id
         state.activeSessionId = tab
         let before = UUID().uuidString
-        state.assignClaudeSessionId(before, to: tab)
+        state.assignConversationId(before, to: tab)
 
         let stale = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 402_326)
         state.applySessionContext(stale, readFor: tab, transcript: before)
@@ -556,7 +550,7 @@ struct SessionContextAppStateTests {
 
         // /clear: same tab, new transcript.
         let afterClear = UUID().uuidString
-        state.assignClaudeSessionId(afterClear, to: tab)
+        state.assignConversationId(afterClear, to: tab)
 
         // The read that started before the re-key now lands.
         state.applySessionContext(stale, readFor: tab, transcript: before)
@@ -587,7 +581,7 @@ struct SessionContextAppStateTests {
         let first = state.sessions[0].id
         let second = state.sessions[1].id
         let transcript = UUID().uuidString
-        state.assignClaudeSessionId(transcript, to: first)
+        state.assignConversationId(transcript, to: first)
         let context = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 1000)
 
         // A read that completes while its own session is still active applies.

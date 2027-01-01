@@ -28,8 +28,13 @@ struct ClaudeLaunchCommandTests {
         let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
         state.settings.sandboxBackend = .off
         state.settings.claudeFlags = ""
+        state.agentEnvironment = home
         return state
     }
+
+    /// Not the real one: a test that is stopped leaves its files behind.
+    private let home = AgentEnvironment(
+        home: NSTemporaryDirectory() + "canopy-test-home-\(UUID().uuidString)", isComplete: false)
 
     // MARK: - Flag selection
 
@@ -50,10 +55,10 @@ struct ClaudeLaunchCommandTests {
         let state = makeState()
         let workDir = "/tmp/canopy-known-\(UUID().uuidString)"
         let known = UUID().uuidString
-        let projectDir = makeTranscript(workDir: workDir, sessionId: known)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: known)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
-        let session = SessionInfo(name: "s", workingDirectory: workDir, claudeSessionId: known)
+        let session = SessionInfo(name: "s", workingDirectory: workDir, agentSessionId: known)
         state.sessions = [session]
 
         let launch = state.claudeLaunchCommand(for: session)
@@ -74,11 +79,11 @@ struct ClaudeLaunchCommandTests {
 
         let first = state.claudeLaunchCommand(for: session)
         let assigned = try! #require(first.assignedId)
-        state.assignClaudeSessionId(assigned, to: session.id)
+        state.assignConversationId(assigned, to: session.id)
 
         // claude now owns that id and has written its transcript.
-        let projectDir = makeTranscript(workDir: workDir, sessionId: assigned)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: assigned)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
         let reloaded = state.sessions[0]
         let second = state.claudeLaunchCommand(for: reloaded)
@@ -88,16 +93,13 @@ struct ClaudeLaunchCommandTests {
     }
 
     /// Simulates claude having created the transcript for `sessionId`.
-    /// Returns the project directory so callers can clean it up.
-    @discardableResult
-    private func makeTranscript(workDir: String, sessionId: String) -> String {
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: workDir)
+    private func makeTranscript(workDir: String, sessionId: String) {
+        let projectDir = ClaudeSessionFinder.projectDirectory(for: workDir, claudeFolder: home.folder(.claude))
         try? FileManager.default.createDirectory(atPath: projectDir, withIntermediateDirectories: true)
         FileManager.default.createFile(
             atPath: (projectDir as NSString).appendingPathComponent("\(sessionId).jsonl"),
             contents: Data("{}".utf8)
         )
-        return projectDir
     }
 
     /// sbx session files live inside the microVM, which is why
@@ -107,7 +109,7 @@ struct ClaudeLaunchCommandTests {
         let state = makeState()
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp/wt",
-            claudeSessionId: UUID().uuidString,
+            agentSessionId: UUID().uuidString,
             sandboxBackend: .dockerSbx
         )
         state.sessions = [session]
@@ -171,7 +173,7 @@ struct ClaudeLaunchCommandTests {
         let workDir = "/tmp/canopy-stale-\(UUID().uuidString)"
         let session = SessionInfo(
             name: "s", workingDirectory: workDir,
-            claudeSessionId: UUID().uuidString   // valid UUID, no file on disk
+            agentSessionId: UUID().uuidString   // valid UUID, no file on disk
         )
         state.sessions = [session]
 
@@ -188,11 +190,11 @@ struct ClaudeLaunchCommandTests {
         defer { try? FileManager.default.removeItem(atPath: workDir) }
 
         let known = UUID().uuidString
-        let projectDir = makeTranscript(workDir: workDir, sessionId: known)
-        defer { try? FileManager.default.removeItem(atPath: projectDir) }
+        makeTranscript(workDir: workDir, sessionId: known)
+        defer { try? FileManager.default.removeItem(atPath: home.home) }
 
         let session = SessionInfo(
-            name: "s", workingDirectory: workDir, claudeSessionId: known
+            name: "s", workingDirectory: workDir, agentSessionId: known
         )
         state.sessions = [session]
 
@@ -203,7 +205,7 @@ struct ClaudeLaunchCommandTests {
 
     // MARK: - Adversarial
 
-    /// claudeSessionId is decoded straight from sessions.json and was
+    /// agentSessionId is decoded straight from sessions.json and was
     /// interpolated into a shell command with no validation. The discovery
     /// path validates as a UUID; the persistence path did not. A junk value
     /// must be discarded and a fresh id assigned, never emitted.
@@ -218,7 +220,7 @@ struct ClaudeLaunchCommandTests {
     func rejectsNonUuidPersistedSessionId(_ hostile: String) {
         let state = makeState()
         let session = SessionInfo(
-            name: "s", workingDirectory: "/tmp/wt", claudeSessionId: hostile
+            name: "s", workingDirectory: "/tmp/wt", agentSessionId: hostile
         )
         state.sessions = [session]
 
@@ -238,18 +240,18 @@ struct ClaudeLaunchCommandTests {
         let session = SessionInfo(name: "s", workingDirectory: "/tmp/wt-\(UUID().uuidString)")
         state.sessions = [session]
         let assigned = state.claudeLaunchCommand(for: session).assignedId!
-        state.assignClaudeSessionId(assigned, to: session.id)
+        state.assignConversationId(assigned, to: session.id)
 
         let reloaded = AppState(configDir: dir)
         reloaded.loadSessions()
-        #expect(reloaded.sessions.first?.claudeSessionId == assigned)
+        #expect(reloaded.sessions.first?.agentSessionId == assigned)
     }
 
     @Test func assignIsIgnoredForUnknownSession() {
         let state = makeState()
         state.sessions = [SessionInfo(name: "s", workingDirectory: "/tmp/wt")]
-        state.assignClaudeSessionId(UUID().uuidString, to: UUID())
-        #expect(state.sessions.first?.claudeSessionId == nil)
+        state.assignConversationId(UUID().uuidString, to: UUID())
+        #expect(state.sessions.first?.agentSessionId == nil)
     }
 
     // MARK: - Upstream contract

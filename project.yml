@@ -57,7 +57,10 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - Tests
+      - path: Tests
+        # Read from the source folder, not from the bundle.
+        excludes:
+          - Fixtures
     dependencies:
       - target: Canopy
     settings:

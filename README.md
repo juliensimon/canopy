@@ -2,7 +2,9 @@
 
 <img src="docs/screenshots/splash.png" alt="Canopy" width="820"/>
 
-**The cockpit for parallel Claude Code sessions — a native macOS app.**
+**The cockpit for parallel coding agents — a native macOS app.**
+
+Runs Claude Code, Codex, Vibe, Pi and OpenCode.
 
 *Claude Code can make the worktrees. Canopy shows you which ones are about to collide, and merges them back.*
 
@@ -84,10 +86,10 @@ Every Canopy feature exists because I was tired of doing something manually. Eac
 | Re-run `npm install`, copy `.env`, symlink `node_modules` every time you make a worktree | Configure once per project. Canopy does it on every new worktree. |
 | Wonder which of your branches are merged and safe to delete | Project view lists every worktree with status and a one-click **Merge & Finish** |
 | `git checkout main && git pull && git merge feat/… && git worktree remove … && git branch -d …` | Right-click → **Merge & Finish** — two panels, one button |
-| Squint at `ls ~/.claude/projects/` trying to guess how many tokens you've burned this week | Open **Activity** — token counts, session history, 12-week heatmap |
+| Squint at `ls ~/.claude/projects/` trying to guess how many tokens you've burned this week | Open **Usage** — tokens by agent and model, sessions, 12-week heatmap |
 | Type out the same "write tests", "review security", "update docs" prompt for the tenth time | Save it once in the **Prompt Library** — one right-click to fire it at any session |
 | Scroll a flickering terminal trying to re-read what Claude said ten minutes ago | Right-click → **Show Transcript** — the conversation as clean markdown, live-updating |
-| Worry about what an autonomous agent might touch outside the repo | Pick a **sandbox** — per session, per project, or globally. Three of them, from Claude Code's own Bash sandbox to a full VM with only your worktree and its repo mounted |
+| Worry about what an autonomous agent might touch outside the repo | Pick a **sandbox** for Claude — per session, per project, or globally. Three of them, from Claude Code's own Bash sandbox to a full VM with only your worktree and its repo mounted |
 
 None of these are big problems on their own. All of them are papercuts. Canopy is a tool for people who notice papercuts.
 
@@ -111,7 +113,7 @@ Canopy is signed and notarized, so it opens normally — no Gatekeeper warning, 
 
 | | |
 |---|---|
-| **Required** | macOS 14 Sonoma or later · Apple Silicon or Intel · Claude Code on your `$PATH` |
+| **Required** | macOS 14 Sonoma or later · Apple Silicon or Intel · at least one agent: Claude Code, Codex, Vibe, Pi or OpenCode ([how to install them](#-five-agents-side-by-side)) |
 | **Optional** | `gh` for pull-request data (`brew install gh`) · Docker Desktop + `sbx`, or Apple `container`, for the VM sandboxes |
 
 Using it at work? Canopy is AGPL-3.0, and commercial licenses are available — see **[License](#license)**.
@@ -126,7 +128,7 @@ The five steps below are for the part that needs a little setup: several worktre
 
 1. **Add a project** (`Cmd+Shift+P`) — point at any git repository. Configure files to copy (`.env`), symlink paths (`node_modules`), and setup commands (`npm install`).
 2. **Create a worktree session** (`Cmd+Shift+T`) — pick a base branch, name your feature branch.
-3. Canopy creates the worktree, copies config, runs your setup, and launches Claude Code. Start prompting.
+3. Canopy creates the worktree, copies config, runs your setup, and launches your agent. Start prompting.
 4. Need a parallel task? `Cmd+Shift+T` again. Each session is completely isolated.
 5. When you're done with a session, right-click → **Merge & Finish**. Canopy merges your branch and cleans up the worktree.
 
@@ -140,32 +142,53 @@ That's the whole loop. Repeat forever.
 
 ![Main window with multiple tabs](docs/screenshots/hero.png)
 
-Each tab is a separate worktree running its own Claude Code instance. Switch between them with `Cmd+1`–`Cmd+9`. Drag tabs to reorder. Sort by name, project, creation date, or directory with `Cmd+Shift+S`. Activity dots show which sessions are working, and — the one you actually want — which are **blocked waiting on you**. A permission prompt turns the dot amber and the status bar reads "1 needs input", so a stalled agent no longer looks identical to an idle one. Hover the dot to see what it wants. (Claude Code reports this itself, from version 2.1.295; checked with the *Off* and *Claude sandbox* backends.)
+Each tab is a separate worktree running its own agent. Switch between them with `Cmd+1`–`Cmd+9`. Drag tabs to reorder. Sort by name, project, creation date, or directory with `Cmd+Shift+S`. Activity dots show which sessions are working, and — the one you actually want — which are **blocked waiting on you**. A permission prompt turns the dot amber and the status bar reads "1 needs input", so a stalled agent no longer looks identical to an idle one. Hover the dot to see what it wants. (The agents report this themselves; Claude Code does from version 2.1.295. Checked with the *Off* and *Claude sandbox* backends.)
 
-The status bar names the active session's Claude run: `opus-5 · xhigh · 402.3K` — the model that produced its last turn, the reasoning effort, and how much context that turn had to read. With six worktrees open, that is how you tell which session is on which model and which one is close to compacting. The count is absolute rather than a share of the window, because a 200k and a 1M session are indistinguishable in the transcript and a percentage would be confidently wrong for one of them.
+For a Claude session, the status bar also names the current run: `opus-5 · xhigh · 402.3K` — the model that produced its last turn, the reasoning effort, and how much context that turn had to read. With six worktrees open, that is how you tell which session is on which model and which one is close to compacting. The count is absolute rather than a share of the window, because a 200k and a 1M session are indistinguishable in the transcript and a percentage would be confidently wrong for one of them.
 
-When you close and reopen Canopy, every session comes back — **with its Claude conversation resumed automatically**. No session IDs to remember, no `--resume` flags to type.
+When you close and reopen Canopy, every session comes back — **with its conversation resumed automatically**. No session IDs to remember, no `--resume` flags to type.
 
-Canopy *assigns* the ID rather than guessing it: a new session is launched with `--session-id <uuid>`, and every launch after that resumes that exact conversation. So a tab is bound to its own conversation from the start — running `claude` yourself in the same directory can't hijack it, and the transcript and token counts work immediately instead of only after the first restart.
+Canopy *assigns* the ID rather than guessing it: a new Claude session is launched with `--session-id <uuid>`, and every launch after that resumes that exact conversation. So a tab is bound to its own conversation from the start — running `claude` yourself in the same directory can't hijack it, and the transcript and token counts work immediately instead of only after the first restart. Vibe, Pi and OpenCode are given their ID the same way. Codex picks its own, and Canopy learns it once the conversation has started.
 
 ---
 
-### 📊 Activity dashboard — know where your tokens go
+### 🤖 Five agents, side by side
 
-![Activity dashboard](docs/screenshots/activity.png)
+A session runs **Claude Code, Codex, Vibe, Pi or OpenCode**, and the tab next to it can run another one. Choose where it suits you:
 
-Token usage is the one thing Claude Code doesn't surface well. Canopy fixes that.
+- **By default** — **Settings → Agents**. Claude, until you change it
+- **Per project** — the Agent menu when you add or edit a project
+- **Per session** — the Agent menu in the New Worktree Session sheet, or below the folder list when you press `Cmd+T`. To open an existing worktree with another agent, use the arrow next to **Open** in the project view
 
-The **Activity** view parses your `~/.claude/projects/` JSONL files and gives you a full picture of how you've been using Claude:
+Flags are kept per agent, so a project that switches from Claude to Codex does not hand Codex a Claude flag.
 
-- **All-time token totals** — input and output, across every session you've ever run
-- **Last 12 weeks** — same breakdown, so you can see recent trends
-- **Session count** — how many conversations you've had in the window
-- **Busiest day** — when were you deep in Claude?
-- **Model breakdown** — percentage split by model family (Opus, Fable, Sonnet, Haiku), derived from the model ID so a newly released family shows up as itself rather than in a catch-all
+Canopy does not install agents. One that is missing is greyed out in the menus, and **Settings → Agents** shows the command that installs it:
+
+| Agent | Install |
+|---|---|
+| Claude Code | `brew install --cask claude-code` |
+| Codex | `brew install --cask codex` |
+| Vibe | `brew install mistral-vibe` |
+| Pi | `brew install pi-coding-agent` |
+| OpenCode | `brew install opencode` |
+
+Codex has to be from September 2026 or later. Transcripts, token counts and resuming after a restart work with all five. Two things are Claude only: the sandboxes, and the model and context size in the status bar.
+
+---
+
+### 📊 Usage — know where your tokens go
+
+![Usage, with made-up numbers](docs/screenshots/usage.png)
+
+Every agent counts tokens its own way, and none shows you the whole. Canopy reads the files they keep on your Mac and counts them all the same way:
+
+- **Tokens used** — new input and output, in the last 7 days, the last 12 weeks or all time. Each request counts once, even when a conversation was forked
+- **Re-read from cache** — shown apart, because it says how long your conversations are, not how much was done
+- **Sessions and busiest day** — how many conversations, and when you were deepest in
+- **By agent and by model** — Claude Code, Codex, Vibe, Pi and OpenCode, subagents included
 - **Hour-by-hour heatmap** — 12 weeks of your actual working hours, visualized
 
-This is the view I use to answer "am I on track for my API budget this month" and "when am I most productive." No third-party tools, no scraping, no estimation — it's reading the same JSONL files Claude Code writes.
+This is the view I use to answer "am I on track for my API budget this month" and "when am I most productive." No third-party tools, no scraping, no estimation. Counts stay when an agent deletes an old conversation. Conversations inside Docker sandboxes are not counted, because they stay in the sandbox.
 
 ---
 
@@ -189,15 +212,15 @@ This is a small feature that turns out to matter a lot: when Claude produces a 4
 
 ### 📜 Show Transcript — read the conversation, not the terminal
 
-Right-click any session → **Show Transcript…** for a clean, scrollable, read-only view of the whole conversation. When Claude Code is running, Canopy reads its structured JSONL session log and renders user/assistant turns with markdown formatting — tool calls compacted to one-line summaries instead of walls of raw output. It live-updates as Claude streams, with an auto-tail toggle so you can read history without being yanked back down. The Copy button (`Cmd+Shift+C`) puts the formatted markdown on your clipboard — handy for PR descriptions and notes.
+Right-click any session → **Show Transcript…** for a clean, scrollable, read-only view of the whole conversation. Canopy reads the conversation from the files the agent keeps, whichever of the five it is, and renders user/assistant turns with markdown formatting — tool calls compacted to one-line summaries instead of walls of raw output. It live-updates as the agent works, with an auto-tail toggle so you can read history without being yanked back down. The Copy button (`Cmd+Shift+C`) puts the formatted markdown on your clipboard — handy for PR descriptions and notes.
 
 ---
 
-### ⬓ Split terminal — Claude up top, shell below
+### ⬓ Split terminal — agent up top, shell below
 
 ![Split terminal](docs/screenshots/split-terminal.png)
 
-`Cmd+Shift+D` toggles a secondary shell pane below Claude's terminal. Need to run `git status` while Claude is mid-thought? Peek at the test output from another tool? Tail a log? You don't need to interrupt Claude or open a new window. The split pane is a full interactive shell, scoped to the same worktree, and you can hide it the same way you showed it.
+`Cmd+Shift+D` toggles a secondary shell pane below the agent's terminal. Need to run `git status` while Claude is mid-thought? Peek at the test output from another tool? Tail a log? You don't need to interrupt Claude or open a new window. The split pane is a full interactive shell, scoped to the same worktree, and you can hide it the same way you showed it.
 
 This is the feature I was most skeptical I'd use, and now I can't imagine working without it.
 
@@ -205,7 +228,7 @@ This is the feature I was most skeptical I'd use, and now I can't imagine workin
 
 ### 🛡 Sandboxes — run Claude in isolation
 
-Pick a sandbox backend in Settings — globally, per project, or per session in the New Worktree Session sheet. Four choices — **Off** plus three sandboxes — and the three protect genuinely different amounts, so the picker says so under each one.
+Pick a sandbox backend in Settings — globally, per project, or per session in the New Worktree Session sheet. Four choices — **Off** plus three sandboxes — and the three protect genuinely different amounts, so the picker says so under each one. They work with Claude only: a session with another agent needs **Off**, and Canopy says so instead of starting it without the sandbox you chose.
 
 The two VM backends bind-mount your worktree (and, for a worktree session, its main repo — git needs it) so file edits work normally, while everything not mounted is out of reach: SSH keys, documents, the Keychain, other repos, the rest of your home directory. A shield icon marks sandboxed sessions in the sidebar, and the split terminal still opens a host shell for inspecting the real filesystem. Canopy validates the required tools before enabling a backend — and again when a session launches, so a backend that stopped being ready (e.g. the container runtime wasn't restarted after a reboot) shows the fix in the terminal instead of a cryptic error. The [user guide](docs/guide.md#what-sandboxing-does--and-doesnt--protect-against) spells out exactly what is and isn't protected (the mounted project and outbound network are deliberate trade-offs).
 
@@ -248,7 +271,7 @@ git branch -d feat/whatever
 
 ![Project detail view](docs/screenshots/project-detail.png)
 
-Click any project in the sidebar to see every worktree, its branch, its status, a ⚠ badge when it collides with another worktree, and a one-click button to open, merge, or delete it. "Open All" resumes every inactive worktree at once with their prior Claude sessions — the fastest way to get back into a multi-branch project after a weekend away.
+Click any project in the sidebar to see every worktree, its branch, its status, a ⚠ badge when it collides with another worktree, and a one-click button to open, merge, or delete it. "Open All" opens every inactive worktree at once — the fastest way to get back into a multi-branch project after a weekend away. Claude picks up the latest conversation it had in each worktree; the other agents start a new one.
 
 The project view also lists every open pull request for the repository, pulled via `gh pr list` — so you can see at a glance which of your worktrees already have a PR in flight and which are still local.
 
@@ -296,7 +319,7 @@ A prompt like `"Review {{branch}} for correctness and add tests"` becomes `"Revi
 | `Cmd+K` | Command palette |
 | `Cmd+F` | Find in terminal |
 | `Cmd+Shift+D` | Toggle split terminal |
-| `Cmd+Shift+A` | Activity dashboard |
+| `Cmd+Shift+A` | Usage |
 | `Cmd+Shift+S` | Cycle tab sort mode |
 | `Cmd+1`–`Cmd+9` | Jump to tab N |
 | `Cmd+Shift+C` | Copy transcript (in Show Transcript view) |
@@ -310,9 +333,9 @@ A prompt like `"Review {{branch}} for correctness and add tests"` becomes `"Revi
 Canopy builds on two ideas that play well together:
 
 - **[Git worktrees](https://git-scm.com/docs/git-worktree)** let you check out multiple branches of the same repo simultaneously, each in its own directory, sharing one `.git` store. Creating one is cheap and fast.
-- **Claude Code sessions** are directory-scoped and resumable. Canopy assigns each tab its own session ID at launch (`--session-id`) and resumes that exact conversation afterwards (`--resume`), so conversations survive restarts and a tab can't be hijacked by an unrelated `claude` run in the same directory.
+- **Agent conversations** can be resumed by ID. Canopy ties each tab to its own conversation — for Claude, `--session-id` at the first launch and `--resume` afterwards — so conversations survive restarts and a tab can't be hijacked by an unrelated `claude` run in the same directory.
 
-Everything else — the tabs, the project view, the Activity dashboard, the palette, the split pane — is a native SwiftUI app wrapped around [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation. No Electron, no webviews, no bundled Node. It launches fast, idles quiet, and behaves like a Mac app.
+Everything else — the tabs, the project view, the Usage view, the palette, the split pane — is a native SwiftUI app wrapped around [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for terminal emulation. No Electron, no webviews, no bundled Node. It launches fast, idles quiet, and behaves like a Mac app.
 
 For a deeper walkthrough, read the **[User Guide](docs/guide.md)**.
 
@@ -324,25 +347,28 @@ Every project can be configured independently from the **Add Project** sheet:
 
 | Setting | Example | Why |
 |---|---|---|
-| Files to copy | `.env`, `.env.local` | Untracked config files Claude needs at runtime |
+| Files to copy | `.env`, `.env.local` | Untracked config files your agent needs at runtime |
 | Symlink paths | `node_modules`, `.venv`, `vendor` | Heavy directories; symlinks save disk and install time |
 | Setup commands | `npm install`, `bundle install`, `make setup` | Run once in each fresh worktree |
 | Worktree base directory | `~/worktrees/myproject` | Where new worktrees live (default: `../canopy-worktrees/<project>`) |
-| Auto-start Claude | on/off | Per-project override of the global default |
-| Claude flags | `--permission-mode auto` | Per-project override of the global flags. Individual sessions can override again in the New Worktree sheet |
-| Sandbox backend | Off / Claude sandbox / Docker Sandbox / Apple container | Claude Code's own Bash sandbox, a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) microVM, or an [Apple container](https://github.com/apple/container) VM |
+| Agent | Claude / Codex / Vibe / Pi / OpenCode | Per-project override of the default agent. Individual sessions can use another |
+| Start the agent automatically | on/off | Per-project override of the global default. Off gives you only a shell |
+| Agent flags | `--permission-mode auto` | Per-project override of the agent's global flags. Individual sessions can override again in the New Worktree sheet |
+| Sandbox backend | Off / Claude sandbox / Docker Sandbox / Apple container | Claude only. Claude Code's own Bash sandbox, a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) microVM, or an [Apple container](https://github.com/apple/container) VM |
 | Sandbox flags | `--memory 8g` | Additional flags passed to `sbx run` |
 | Container image / flags | `canopy-claude` / `--memory 8g` | Image and extra flags for the Apple container backend |
 
-All configuration lives in `~/.config/canopy/`:
+All configuration lives in `~/.config/canopy/v2/`:
 
 - `settings.json` — global preferences
 - `projects.json` — project list and per-project config
-- `projects.backup.json` — automatic backup created on every launch
 - `sessions.json` — persisted sessions, restored on app restart
-- `sessions.backup.json` — automatic backup created on every launch
 - `prompts.json` — saved prompt library
-- `prompts.backup.json` — automatic backup created on every launch
+- `*.backup.json` — the version before the last change, one for each file above
+- `*.damaged-<date>.json` — a file Canopy could not read completely, kept so nothing is lost
+- `usage-cache.json` — the token counts behind the Usage view
+
+Canopy 1.x kept its files one folder up, in `~/.config/canopy/`. Canopy 2.0 starts from them and never changes them, so you can go back to 1.x and find everything as you left it there.
 
 ---
 

@@ -9,33 +9,44 @@ import Foundation
 /// Claude Code 2.x encodes its resolved cwd with `[^a-zA-Z0-9]` → "-"
 /// (verified against the shipped binary), e.g.
 ///   /Users/julien/my_proj.v2 → -Users-julien-my-proj-v2
+/// It does so per UTF-16 unit, so an emoji becomes two dashes, and cuts names
+/// over 200 characters, adding a hash.
 ///
-/// This is the single source of truth for the encoding — `SessionCostService`
-/// and `ClaudeTranscriptLoader` route through here. If Claude Code ever
+/// This is the single source of truth for the encoding: everything that looks
+/// for Claude's files goes through here. If Claude Code ever
 /// changes the encoding, fix it once.
 enum ClaudeSessionFinder {
 
     /// Returns the on-disk directory where Claude Code stores JSONL session
     /// logs for the given working directory.
-    static func projectDirectory(for directory: String) -> String {
+    static func projectDirectory(for directory: String, claudeFolder: String = standardClaudeFolder) -> String {
         let expanded = (directory as NSString).expandingTildeInPath
         // realpath, not NSString.resolvingSymlinksInPath: Claude encodes
         // process.cwd(), which is /private/tmp/... for /tmp paths.
         let resolved = SandboxBackend.realResolvedPath(expanded)
-        let encoded = String(resolved.unicodeScalars.map { scalar -> Character in
-            switch scalar {
-            case "a"..."z", "A"..."Z", "0"..."9":
+        let encoded = String(resolved.utf16.map { unit -> Character in
+            switch UInt8(exactly: unit).map(Unicode.Scalar.init) {
+            case .some(let scalar) where ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar):
                 return Character(scalar)
             default:
                 return "-"
             }
         })
-        let home = NSHomeDirectory()
-        return "\(home)/.claude/projects/\(encoded)"
+        let projects = (claudeFolder as NSString).appendingPathComponent("projects") as NSString
+        guard encoded.count > 200 else { return projects.appendingPathComponent(encoded) }
+        // The hash is Claude's own business. Look for the one folder it can be.
+        let start = encoded.prefix(200) + "-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: projects as String)) ?? []
+        let matches = names.filter { $0.hasPrefix(start) && !$0.dropFirst(start.count).contains("-") }
+        return projects.appendingPathComponent(matches.count == 1 ? matches[0] : String(start))
+    }
+
+    static var standardClaudeFolder: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
     }
 
     // ISO8601DateFormatter is thread-safe for parsing, so a shared instance is
-    // fine across the off-main parsing in ActivityDataService and SessionCostService.
+    // fine across the parsing that happens off the main thread.
     private nonisolated(unsafe) static let iso8601: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -55,8 +66,8 @@ enum ClaudeSessionFinder {
     }
 
     /// Returns the most recent Claude session ID for the given working directory.
-    static func findLatestSessionId(for directory: String) -> String? {
-        let projectDir = projectDirectory(for: directory)
+    static func findLatestSessionId(for directory: String, claudeFolder: String = standardClaudeFolder) -> String? {
+        let projectDir = projectDirectory(for: directory, claudeFolder: claudeFolder)
         let fm = FileManager.default
 
         guard fm.fileExists(atPath: projectDir) else { return nil }

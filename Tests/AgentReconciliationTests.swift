@@ -26,11 +26,11 @@ struct AgentReconciliationTests {
         to state: AppState,
         dir: String,
         backend: SandboxBackend? = nil,
-        claudeSessionId: String? = nil
+        agentSessionId: String? = nil
     ) -> SessionInfo {
         let session = SessionInfo(
             name: "s", workingDirectory: dir,
-            claudeSessionId: claudeSessionId,
+            agentSessionId: agentSessionId,
             sandboxBackend: backend
         )
         state.sessions.append(session)
@@ -53,7 +53,7 @@ struct AgentReconciliationTests {
     // MARK: - Identity adoption
 
     /// The reason this exists: createWorktreeSession builds a session with no
-    /// claudeSessionId, so the transcript viewer and token counts were dead
+    /// agentSessionId, so the transcript viewer and token counts were dead
     /// for exactly the sessions Canopy creates.
     @Test func adoptsLiveSessionIdForSessionCreatedWithoutOne() {
         let state = makeState()
@@ -62,8 +62,8 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-a", sessionId: live)])
 
-        #expect(state.sessions[0].claudeSessionId == live)
-        #expect(session.claudeSessionId == nil) // the local copy is stale, by design
+        #expect(state.sessions[0].agentSessionId == live)
+        #expect(session.agentSessionId == nil) // the local copy is stale, by design
     }
 
     /// A claude the user has had running in that worktree since yesterday is
@@ -77,7 +77,7 @@ struct AgentReconciliationTests {
             startedAt: Date().addingTimeInterval(-86400)
         )])
 
-        #expect(state.sessions[0].claudeSessionId == nil)
+        #expect(state.sessions[0].agentSessionId == nil)
     }
 
     @Test func doesNotAdoptWhenAmbiguous() {
@@ -86,10 +86,10 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([
             agent(cwd: "/tmp/wt-c", sessionId: "a"),
-            agent(cwd: "/tmp/wt-c/sub", sessionId: "b"),
+            agent(cwd: "/tmp/wt-c", sessionId: "b"),
         ])
 
-        #expect(state.sessions[0].claudeSessionId == nil)
+        #expect(state.sessions[0].agentSessionId == nil)
     }
 
     // MARK: - Sandbox gate
@@ -103,7 +103,7 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-sbx")])
 
-        #expect(state.sessions[0].claudeSessionId == nil)
+        #expect(state.sessions[0].agentSessionId == nil)
     }
 
     // MARK: - Persistence
@@ -113,10 +113,10 @@ struct AgentReconciliationTests {
     @Test func persistsOnlyWhenSessionIdChanges() {
         let state = makeState()
         let known = UUID().uuidString
-        addSession(to: state, dir: "/tmp/wt-l", claudeSessionId: known)
+        addSession(to: state, dir: "/tmp/wt-l", agentSessionId: known)
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-l", sessionId: known)])
-        #expect(state.sessions[0].claudeSessionId == known)
+        #expect(state.sessions[0].agentSessionId == known)
     }
 
     // MARK: - Review findings
@@ -131,7 +131,7 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-r", sessionId: live)])
 
-        #expect(state.sessions[0].claudeSessionId == live)
+        #expect(state.sessions[0].agentSessionId == live)
     }
 
     /// An established id is user data -- the principle loadSessions was
@@ -141,11 +141,11 @@ struct AgentReconciliationTests {
     @Test func doesNotReplaceAnEstablishedSessionId() {
         let state = makeState()
         let owned = UUID().uuidString
-        addSession(to: state, dir: "/tmp/wt-s", claudeSessionId: owned)
+        addSession(to: state, dir: "/tmp/wt-s", agentSessionId: owned)
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-s", sessionId: "stranger")])
 
-        #expect(state.sessions[0].claudeSessionId == owned)
+        #expect(state.sessions[0].agentSessionId == owned)
     }
 
 
@@ -167,12 +167,12 @@ struct AgentReconciliationTests {
         let afterClear = UUID().uuidString
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-clear", sessionId: before, startedAt: startedAt, pid: 4242)])
-        #expect(state.sessions[0].claudeSessionId == before)
+        #expect(state.sessions[0].agentSessionId == before)
 
         // Same process, new conversation.
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-clear", sessionId: afterClear, startedAt: startedAt, pid: 4242)])
 
-        #expect(state.sessions[0].claudeSessionId == afterClear)
+        #expect(state.sessions[0].agentSessionId == afterClear)
     }
 
     /// The hijack this relaxation must not reopen: the tab's claude exits, the
@@ -189,7 +189,7 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-hijack", sessionId: "stranger", startedAt: startedAt, pid: 9999)])
 
-        #expect(state.sessions[0].claudeSessionId == owned)
+        #expect(state.sessions[0].agentSessionId == owned)
     }
 
     /// pids are recycled. A matching pid with a different start time is a
@@ -206,7 +206,7 @@ struct AgentReconciliationTests {
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-recycled", sessionId: "stranger",
                                  startedAt: Date().addingTimeInterval(600), pid: 4242)])
 
-        #expect(state.sessions[0].claudeSessionId == owned)
+        #expect(state.sessions[0].agentSessionId == owned)
     }
 
     /// A CLI that reports no pid gives no ownership proof, so the established
@@ -222,7 +222,7 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-nopid", sessionId: "stranger", startedAt: startedAt)])
 
-        #expect(state.sessions[0].claudeSessionId == owned)
+        #expect(state.sessions[0].agentSessionId == owned)
     }
 
     /// The case that actually happens. Canopy relaunches, `loadSessions`
@@ -233,18 +233,67 @@ struct AgentReconciliationTests {
     @Test func followsAReKeyAfterARestoredSessionResumes() {
         let state = makeState()
         let restored = UUID().uuidString
-        addSession(to: state, dir: "/tmp/wt-resumed", claudeSessionId: restored)
+        addSession(to: state, dir: "/tmp/wt-resumed", agentSessionId: restored)
         let startedAt = Date().addingTimeInterval(60)
 
         // The resumed process reports the id we already hold: ours.
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-resumed", sessionId: restored, startedAt: startedAt, pid: 4242)])
-        #expect(state.sessions[0].claudeSessionId == restored)
+        #expect(state.sessions[0].agentSessionId == restored)
 
         // It then re-keys under /clear.
         let afterClear = UUID().uuidString
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-resumed", sessionId: afterClear, startedAt: startedAt, pid: 4242)])
 
-        #expect(state.sessions[0].claudeSessionId == afterClear)
+        #expect(state.sessions[0].agentSessionId == afterClear)
+    }
+
+    /// Cleared before Canopy had asked once. Nothing recorded which process is
+    /// the tab's, and without that it would stay on the old conversation for
+    /// good. The one in front of the terminal is this tab's.
+    @Test func followsAClearThatCameBeforeTheFirstLook() throws {
+        let state = makeState()
+        let session = addSession(to: state, dir: "/tmp/wt-early", agentSessionId: UUID().uuidString)
+        let terminal = try #require(state.terminalSessions[session.id])
+        terminal.foreground = { .program(4242) }
+        let (startedAt, afterClear, later) = (Date().addingTimeInterval(60), UUID().uuidString, UUID().uuidString)
+
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: afterClear, startedAt: startedAt, pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == afterClear)
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: later, startedAt: startedAt, pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == later)
+
+        // Left behind by one that is gone, and whose number is in use again.
+        terminal.adoptedClaudeProcess = nil
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", startedAt: Date().addingTimeInterval(-600), pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == later)
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", sessionId: later, startedAt: startedAt, pid: 4242)])
+
+        // Another one, started by hand once the tab's own was known.
+        terminal.foreground = { .program(4343) }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-early", startedAt: startedAt, pid: 4343)])
+        #expect(state.sessions[0].agentSessionId == later)
+    }
+
+    /// Claude in the same folder but another terminal, while this tab shows a
+    /// shell or a Claude that has not reported yet.
+    @Test(arguments: [TerminalForeground.program(4343), .shell])
+    func leavesAClaudeThatIsNotInFrontOfItsTerminal(_ inFront: TerminalForeground) throws {
+        let state = makeState()
+        let known = UUID().uuidString
+        let session = addSession(to: state, dir: "/tmp/wt-beside", agentSessionId: known)
+        try #require(state.terminalSessions[session.id]).foreground = { inFront }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-beside", startedAt: Date().addingTimeInterval(60), pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == known)
+    }
+
+    /// In a container the numbers are its own, and can be any.
+    @Test func aContainersProcessIsNotTheOneInFront() throws {
+        let state = makeState()
+        let known = UUID().uuidString
+        let session = addSession(to: state, dir: "/tmp/wt-box", backend: .appleContainer, agentSessionId: known)
+        try #require(state.terminalSessions[session.id]).foreground = { .program(4242) }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-box", pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == known)
     }
 
     /// Ownership is only recorded for a process that started after this tab
@@ -253,7 +302,7 @@ struct AgentReconciliationTests {
     @Test func doesNotTakeOwnershipOfAProcessOlderThanTheTab() {
         let state = makeState()
         let restored = UUID().uuidString
-        addSession(to: state, dir: "/tmp/wt-older", claudeSessionId: restored)
+        addSession(to: state, dir: "/tmp/wt-older", agentSessionId: restored)
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-older", sessionId: restored,
                                  startedAt: Date().addingTimeInterval(-600), pid: 4242)])
@@ -261,7 +310,7 @@ struct AgentReconciliationTests {
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-older", sessionId: "stranger",
                                  startedAt: Date().addingTimeInterval(-600), pid: 4242)])
 
-        #expect(state.sessions[0].claudeSessionId == restored)
+        #expect(state.sessions[0].agentSessionId == restored)
     }
 
     /// End to end: a tab that knows its own process keeps working when a
@@ -274,7 +323,7 @@ struct AgentReconciliationTests {
         let mine = UUID().uuidString
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-two", sessionId: mine, startedAt: startedAt, pid: 4242)])
-        #expect(state.sessions[0].claudeSessionId == mine)
+        #expect(state.sessions[0].agentSessionId == mine)
 
         // A second claude shows up in the same directory, and ours re-keys.
         let afterClear = UUID().uuidString
@@ -285,7 +334,7 @@ struct AgentReconciliationTests {
                   startedAt: startedAt, pid: 4242),
         ])
 
-        #expect(state.sessions[0].claudeSessionId == afterClear)
+        #expect(state.sessions[0].agentSessionId == afterClear)
     }
 
     // MARK: - Container identity
@@ -298,18 +347,18 @@ struct AgentReconciliationTests {
         let state = makeState()
         let assigned = UUID().uuidString
         addSession(to: state, dir: "/tmp/wt-ctr", backend: .appleContainer,
-                   claudeSessionId: assigned)
+                   agentSessionId: assigned)
         let startedAt = Date().addingTimeInterval(60)
 
         // Canopy assigned this id with --session-id, and the container's
         // registry entry reports it back: ours.
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-ctr", sessionId: assigned, startedAt: startedAt, pid: 7)])
-        #expect(state.sessions[0].claudeSessionId == assigned)
+        #expect(state.sessions[0].agentSessionId == assigned)
 
         let afterClear = UUID().uuidString
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-ctr", sessionId: afterClear, startedAt: startedAt, pid: 7)])
 
-        #expect(state.sessions[0].claudeSessionId == afterClear)
+        #expect(state.sessions[0].agentSessionId == afterClear)
     }
 
     /// `.dockerSbx` shares nothing of ~/.claude, so nothing about it can be
@@ -318,13 +367,13 @@ struct AgentReconciliationTests {
         let state = makeState()
         let assigned = UUID().uuidString
         addSession(to: state, dir: "/tmp/wt-sbx2", backend: .dockerSbx,
-                   claudeSessionId: assigned)
+                   agentSessionId: assigned)
         let startedAt = Date().addingTimeInterval(60)
 
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-sbx2", sessionId: assigned, startedAt: startedAt, pid: 7)])
         state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-sbx2", sessionId: "rekeyed", startedAt: startedAt, pid: 7)])
 
-        #expect(state.sessions[0].claudeSessionId == assigned)
+        #expect(state.sessions[0].agentSessionId == assigned)
     }
 
     // MARK: - When to ask
@@ -370,7 +419,7 @@ struct AgentReconciliationTests {
         try terminal(state).noteReturnPressed()
         try terminal(state).handleOutputData(Data("cleared".utf8))
 
-        #expect(try await wait { state.sessions[0].claudeSessionId == "B" })
+        #expect(try await wait { state.sessions[0].agentSessionId == "B" })
     }
 
     /// The point of the whole change: an app nobody is using runs nothing.

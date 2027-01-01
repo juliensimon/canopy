@@ -21,13 +21,11 @@ struct ClaudeVersionChecker {
         return String(token)
     }
 
-    /// Runs `claude --version` in a login shell (same PATH resolution as
-    /// SandboxChecker: GUI apps don't inherit Homebrew/~/.local paths).
-    /// Returns nil when the CLI is missing or the output is unparseable.
-    static func hostVersion() async -> String? {
+    /// Returns nil when the CLI cannot be run or the output is unparseable.
+    static func hostVersion(claudePath: String) async -> String? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: SandboxChecker.loginShell())
-        process.arguments = ["-ilc", "claude --version"]
+        process.executableURL = URL(fileURLWithPath: claudePath)
+        process.arguments = ["--version"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice

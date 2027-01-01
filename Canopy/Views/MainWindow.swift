@@ -13,6 +13,11 @@ struct MainWindow: View {
                 Sidebar()
             } detail: {
                 VStack(spacing: 0) {
+                    if let problem = appState.stateProblem {
+                        StateProblemBanner(problem: problem) { appState.stateProblem = nil }
+                        Divider()
+                    }
+
                     if !appState.sessions.isEmpty {
                         SessionTabBar()
                         Divider()
@@ -28,8 +33,8 @@ struct MainWindow: View {
                             )
                                 .id(activeSession.id)
                                 .transition(.opacity)
-                        } else if appState.showActivity {
-                            ActivityView()
+                        } else if appState.showUsage {
+                            UsageView()
                         } else if let projectId = appState.selectedProjectId,
                                   let project = appState.projects.first(where: { $0.id == projectId }) {
                             ProjectDetailView(project: project)
@@ -168,6 +173,28 @@ struct MainWindow: View {
     }
 }
 
+/// Says that saved state could not be read or written. Silence here is how a
+/// whole window of tabs used to disappear.
+private struct StateProblemBanner: View {
+    let problem: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+                .accessibilityHidden(true)
+            Text(problem)
+                .font(.callout)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Dismiss", action: dismiss)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
 /// The view for a single active session — wraps the terminal.
 /// The TerminalSession is owned by AppState so it persists across tab switches.
 struct SessionView: View {
@@ -176,68 +203,52 @@ struct SessionView: View {
     @ObservedObject var terminalSession: TerminalSession
 
     var body: some View {
-        TerminalContentView(session: terminalSession)
-            .onAppear {
-                guard !terminalSession.hasCompletedSetup else { return }
-                terminalSession.hasCompletedSetup = true
-
-                terminalSession.onProcessExit = { sessionId in
-                    appState.closeSession(id: sessionId, force: true)
-                }
-
-                // Auto-start Claude Code if enabled.
-                let project = appState.projects.first { $0.id == session.projectId }
-                let shouldStart = project?.shouldAutoStartClaude(globalSettings: appState.settings)
-                    ?? appState.settings.autoStartClaude
-                if shouldStart {
-                    let backend = appState.sandboxBackend(for: session)
-                    // Mounting $HOME overlaps the ~/.claude mounts and breaks
-                    // the VM (silently empty workdir, or an unkillable hang).
-                    if backend == .appleContainer,
-                       SandboxBackend.isUnsafeContainerWorkingDirectory(session.workingDirectory) {
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(500))
-                            guard !Task.isCancelled else { return }
-                            terminalSession.sendCommand(
-                                "echo '⚠️  Canopy: Apple container sessions cannot run in your home directory (or above it) -- the ~/.claude mounts would overlap. Use a project directory, or turn the sandbox off for this session.'"
-                            )
-                        }
-                        return
-                    }
-                    // Flag selection (assign vs resume, and the validation
-                    // behind it) lives in AppState so it can be tested.
-                    let launch = appState.claudeLaunchCommand(for: session)
-                    // Persist BEFORE the command is sent below: a crash in
-                    // between must not leave claude holding a session ID that
-                    // Canopy has forgotten, which the next launch would then
-                    // collide with ("Session ID ... is already in use").
-                    if let assignedId = launch.assignedId {
-                        appState.assignClaudeSessionId(assignedId, to: session.id)
-                    }
-                    let launchCommand = launch.command
-                    // Preflight the sandbox before launching. SandboxChecker.check
-                    // is nonisolated, so awaiting it from this MainActor task runs
-                    // its blocking subprocess off the main actor while the UI stays
-                    // responsive -- no detached task or cross-actor capture needed.
-                    // A daemon that stopped after the project was configured (e.g. a
-                    // reboot) would otherwise surface a cryptic runtime error in the
-                    // terminal instead of an actionable hint.
-                    terminalSession.vm = appState.vm(for: session)
-                    Task { @MainActor in
-                        let status = await SandboxChecker.check(backend: backend)
-                        if status == .available, let vm = terminalSession.vm {
-                            // One left by a crash would keep its agent going,
-                            // and its name can stop this one from starting.
-                            _ = await SandboxChecker.succeeds(vm.stopCommand)
-                        }
-                        try? await Task.sleep(for: .milliseconds(500))
-                        guard !Task.isCancelled else { return }
-                        terminalSession.sendCommand(
-                            SandboxBackendUI.launchCommand(for: status, command: launchCommand)
-                        )
-                    }
-                }
+        Group {
+            if let reason = terminalSession.launchRefusal {
+                LaunchRefusedView(
+                    reason: reason,
+                    tryAgain: { appState.retrySession(session.id) },
+                    close: { appState.closeSession(id: session.id, force: true) }
+                )
+            } else if terminalSession.terminalView != nil {
+                TerminalContentView(session: terminalSession)
+            } else {
+                Color.black
             }
+        }
+        .onAppear { appState.startSession(session.id) }
+    }
+}
+
+/// Takes the place of a terminal that Canopy would not start.
+private struct LaunchRefusedView: View {
+    let reason: String
+    let tryAgain: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("This session did not start")
+                .font(.headline)
+            Text(reason)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .frame(maxWidth: 460)
+            HStack {
+                Button("Close Tab", action: close)
+                Button("Try Again", action: tryAgain)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -385,7 +396,7 @@ private struct FirstLaunchView: View {
                 Text("Canopy")
                     .font(.largeTitle)
                     .fontWeight(.bold)
-                Text("Run multiple Claude Code sessions in parallel,\neach on its own git branch.")
+                Text("Run coding agents in parallel,\neach on its own git branch.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -394,7 +405,7 @@ private struct FirstLaunchView: View {
             VStack(spacing: 6) {
                 workflowStep(icon: "🗂", title: "Add a project", detail: "Point to any git repo", dimmed: false)
                 workflowStep(icon: "🌿", title: "Create a worktree", detail: "Isolated branch, own directory", dimmed: true)
-                workflowStep(icon: "⚡", title: "Claude starts automatically", detail: "Run parallel tasks without conflicts", dimmed: true)
+                workflowStep(icon: "⚡", title: "Your agent starts automatically", detail: "Run parallel tasks without conflicts", dimmed: true)
             }
             .padding(.vertical, 4)
 
@@ -517,7 +528,7 @@ private struct ProjectQuickLaunchView: View {
                     ProjectLaunchRow(
                         project: project,
                         onSession: {
-                            appState.createSession(directory: project.repositoryPath)
+                            appState.createSession(directory: project.repositoryPath, projectId: project.id)
                         },
                         onWorktree: {
                             appState.worktreeSheetProjectId = project.id

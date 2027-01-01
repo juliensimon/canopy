@@ -12,9 +12,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent is waiting for, such as "Needs permission: approve Bash: npm test", and
   the notification says the same. A turn that ends in an error now turns the dot
   red instead of looking finished. Needs Claude Code 2.1.295 or later.
+- **Choose the agent**: a session can run Claude Code, Codex, Vibe, Pi or
+  OpenCode. Settings has an Agents tab for the default and for each agent's
+  flags; a project or a session can use another, and the arrow next to Open
+  opens an existing worktree with the one you pick. An agent that is not
+  installed is shown with the command that installs it. For now only Claude Code
+  runs in a sandbox, and Canopy says so instead of starting another without one.
+- **Usage**, in place of Activity: the tokens of Claude Code, Codex, Vibe, Pi
+  and OpenCode, by agent and by model, for the last 7 days, the last 12 weeks or
+  all time. Counts are kept when an agent deletes an old conversation.
 
 ### Changed
-- Session status now comes from Claude Code through the terminal, the moment it
+- Tokens are counted one way everywhere. Each request counts once, subagents
+  included, and what is re-read from the cache is shown apart. Session Info
+  counts the whole conversation, for any agent.
+- **Token totals are much lower than in 1.x.** You did not use less. Activity
+  and Session Info added what is re-read from the cache to the total, and that
+  is most of what an agent sends. Claude Code also writes a request several
+  times, and each copy was counted.
+- **Canopy 2.0 keeps its own files**, in `~/.config/canopy/v2/`. It starts from
+  your 1.x projects, tabs, settings and prompts and never changes those files,
+  so an older Canopy still opens with what it had. What you change in 2.0 stays
+  in 2.0.
+- Session status now comes from the agent through the terminal, the moment it
   changes. Canopy no longer runs `claude agents --json` every two seconds; it
   runs it once after a terminal goes quiet, to follow `/clear`.
 - A status counts only while the program that sent it is in front of the
@@ -35,11 +55,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Claude no longer asks whether to trust the main repository at every launch.
   Each folder now has its own sandbox, called `canopy-<folder>-<code>`; those
   named `claude-<folder>` are no longer used, and `sbx rm` removes them.
+- **Canopy no longer stops working in the background.** With about as many git
+  commands running at once as the Mac has processor cores, they waited for each
+  other for good: no git status, no new worktree, until Canopy was restarted.
+- A saved prompt is sent only to an agent. In a tab where a shell was in front,
+  the shell ran it as commands. Needs Claude Code 2.1.295 or later.
+- With two tabs on one folder, a tab could take over the Claude of the other one
+  after a `/clear`, and the other stayed on its old conversation.
+- Opening a worktree no longer resumes a Claude conversation that is still
+  running somewhere else. Two at once damage it.
 - Opening a tab while `git` or `claude` was running could leave Canopy waiting
   on that command until the tab was closed, which froze the git status or the
   session's conversation id.
+- A `/clear` within seconds of starting Claude is followed. The tab stayed on the
+  old conversation, and went back to it after a restart.
+- **Find in terminal**: searching no longer crashes on some Turkish letters.
+  Previous goes back instead of forward, Shift-Return too. The list, the counter
+  and the highlight are always on the same match, while the agent writes as well,
+  and closing the search removes the highlight. Text the terminal has let go of
+  is still found, and marked as such.
+- Search, Show Transcript and Copy no longer come back empty once a session has
+  printed more than 500 KB, or a byte that is not text.
 
 ### Security
+- Links in the terminal open only if they are web or mail links. A link to a
+  file shows it in Finder instead of opening it, and other links do nothing.
+- Control characters are removed from what you paste, except tabs and line
+  breaks, so pasted text stays pasted text.
 - Programs in the terminal can no longer read the clipboard. Showing a file was
   enough to ask for it. They can still write to it, which is how Claude Code
   copies.

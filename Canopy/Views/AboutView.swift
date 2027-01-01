@@ -34,7 +34,7 @@ struct AboutView: View {
                     .fontWeight(.bold)
             }
 
-            Text("Parallel Claude Code sessions with git worktrees")
+            Text("Coding agents in parallel, each in its own git worktree")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 

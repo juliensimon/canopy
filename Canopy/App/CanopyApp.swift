@@ -28,6 +28,27 @@ struct CanopyApp: App {
     @State private var showAbout = false
     @State private var showHelp = false
     @State private var showShortcuts = false
+    private let stateLock: StateLock
+
+    init() {
+        // Here and not in the delegate: by the time that is called the window
+        // exists, and a second copy would already be loading tabs and starting
+        // their agents.
+        guard let lock = StateLock(configDir: AppState.defaultConfigDir) else { Self.quitSecondCopy() }
+        stateLock = lock
+    }
+
+    private static func quitSecondCopy() -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Canopy is already open with these sessions"
+        alert.informativeText = "Two copies would overwrite each other's tabs. This one will quit."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        exit(0)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -37,7 +58,8 @@ struct CanopyApp: App {
                     appState.loadProjects()
                     appState.loadSessions()
                     appState.loadPrompts()
-                    appState.preloadActivityData()
+                    // The first time, this reads every conversation there is.
+                    Task(priority: .utility) { await appState.refreshUsage() }
                     await appState.checkForUpdatesIfNeeded()
                 }
                 .sheet(isPresented: $appState.showSettings) {
@@ -150,8 +172,8 @@ struct CanopyApp: App {
 
                 Divider()
 
-                Button("Activity Dashboard") {
-                    appState.selectActivity()
+                Button("Usage") {
+                    appState.selectUsage()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
 

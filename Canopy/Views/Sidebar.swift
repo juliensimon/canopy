@@ -29,13 +29,12 @@ struct Sidebar: View {
                 emptyState
             } else {
                 List(selection: $appState.activeSessionId) {
-                    // Activity dashboard
-                    Button(action: { appState.selectActivity() }) {
+                    Button(action: { appState.selectUsage() }) {
                         HStack(spacing: 6) {
                             Image(systemName: "chart.bar.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color(red: 0.30, green: 0.75, blue: 0.32))
-                            Text("Activity")
+                            Text("Usage")
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .padding(.vertical, 4)
@@ -43,7 +42,7 @@ struct Sidebar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(appState.showActivity ? Color(red: 0.30, green: 0.75, blue: 0.32).opacity(0.15) : Color.clear)
+                                .fill(appState.showUsage ? Color(red: 0.30, green: 0.75, blue: 0.32).opacity(0.15) : Color.clear)
                         )
                     }
                     .buttonStyle(.plain)
@@ -69,7 +68,7 @@ struct Sidebar: View {
                 .onChange(of: appState.activeSessionId) { _, newValue in
                     if newValue != nil {
                         appState.selectedProjectId = nil
-                        appState.showActivity = false
+                        appState.showUsage = false
                     }
                 }
             }
@@ -88,11 +87,8 @@ struct Sidebar: View {
             EditProjectSheet(project: project, settings: appState.settings)
         }
         .sheet(item: $infoSession) { session in
-            SessionInfoSheet(
-                session: session,
-                openedAt: appState.terminalSessions[session.id]?.openedAt
-            )
-            .environmentObject(appState)
+            SessionInfoSheet(session: session)
+                .environmentObject(appState)
         }
         .sheet(item: $transcriptSession) { session in
             if let terminalSession = appState.terminalSessions[session.id] {
@@ -113,7 +109,10 @@ struct Sidebar: View {
             }
             Button("Cancel", role: .cancel) { projectToClose = nil }
         } message: {
-            Text("Remove \"\(projectToClose?.name ?? "")\" from the sidebar? The repository and its worktrees on disk are not affected.")
+            let open = appState.sessions.filter { $0.projectId == projectToClose?.id }.map(\.name)
+            Text("Remove \"\(projectToClose?.name ?? "")\" from the sidebar? "
+                + (open.isEmpty ? "" : "This also closes \(open.joined(separator: ", ")). ")
+                + "The repository and its worktrees on disk are not affected.")
         }
         .alert("Rename Session", isPresented: Binding(
             get: { renameSession != nil },
@@ -350,8 +349,7 @@ struct Sidebar: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            appState.activeSessionId = nil
-            appState.selectedProjectId = project.id
+            appState.selectProject(project.id)
         }
         .contextMenu { projectContextMenu(project) }
     }
@@ -392,7 +390,7 @@ struct Sidebar: View {
     // MARK: - Helpers
 
     private func sandboxBackend(_ session: SessionInfo) -> SandboxBackend {
-        appState.sandboxBackend(for: session)
+        appState.currentSandbox(for: session)
     }
 
     private func projectColorFor(_ session: SessionInfo) -> Color {
@@ -451,7 +449,7 @@ struct Sidebar: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            Text("Start your first parallel Claude session")
+            Text("Start your first session")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -526,7 +524,7 @@ struct SidebarSessionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ActivityDot(activity: activity, projectColor: projectColor, help: activityHelp)
+            ActivityDot(activity: activity, projectColor: projectColor, help: "\(session.agentName): \(activityHelp ?? activity.label)")
                 .frame(width: 10)
 
             VStack(alignment: .leading, spacing: 2) {

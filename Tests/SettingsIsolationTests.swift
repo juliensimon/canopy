@@ -45,7 +45,7 @@ struct SettingsIsolationTests {
         var written = CanopySettings()
         written.sandboxBackend = .appleContainer
         written.claudeFlags = "--model fable"
-        #expect(written.save(to: (dir as NSString).appendingPathComponent("settings.json")))
+        #expect(AppState(configDir: dir).saveSettings(written))
 
         let state = AppState(configDir: dir)
         #expect(state.settings.sandboxBackend == .appleContainer)
@@ -59,8 +59,9 @@ struct SettingsIsolationTests {
         defer { try? FileManager.default.removeItem(atPath: dir) }
 
         let state = AppState(configDir: dir)
-        state.settings.claudeFlags = "--effort xhigh"
-        #expect(state.settings.save(to: state.settingsFilePath))
+        var settings = state.settings
+        settings.claudeFlags = "--effort xhigh"
+        #expect(state.saveSettings(settings))
 
         let reloaded = AppState(configDir: dir)
         #expect(reloaded.settings.claudeFlags == "--effort xhigh")
@@ -73,7 +74,7 @@ struct SettingsIsolationTests {
         defer { try? FileManager.default.removeItem(atPath: dir) }
 
         let state = AppState(configDir: dir)
-        #expect(state.settingsFilePath == (dir as NSString).appendingPathComponent("settings.json"))
+        #expect(state.settingsFilePath == (dir as NSString).appendingPathComponent("v2/settings.json"))
     }
 
     /// Two states on different dirs must not see each other's settings.
@@ -85,8 +86,9 @@ struct SettingsIsolationTests {
         }
 
         let a = AppState(configDir: dirA)
-        a.settings.claudeFlags = "--from-a"
-        #expect(a.settings.save(to: a.settingsFilePath))
+        var settings = a.settings
+        settings.claudeFlags = "--from-a"
+        #expect(a.saveSettings(settings))
 
         let b = AppState(configDir: dirB)
         #expect(b.settings.claudeFlags == CanopySettings().claudeFlags)
@@ -97,7 +99,7 @@ struct SettingsIsolationTests {
     @Test func defaultInitStillUsesTheRealConfigDirectory() {
         let state = AppState()
         let expected = (NSHomeDirectory() as NSString)
-            .appendingPathComponent(".config/canopy/settings.json")
+            .appendingPathComponent(".config/canopy/v2/settings.json")
         #expect(state.settingsFilePath == expected)
     }
 }

@@ -2,22 +2,20 @@ import SwiftUI
 
 /// Scrollable view of a session's transcript.
 ///
-/// When the session has an associated Claude Code session id, we render the
-/// structured JSONL transcript (clean user/assistant turns, tool calls
-/// summarized, assistant markdown rendered). Otherwise we fall back to the
-/// raw captured terminal output. The structured path exists because
-/// `CLAUDE_CODE_NO_FLICKER=1` puts Claude Code into the alternate screen
-/// buffer (DECSET 1049) — which has no scrollback by terminal protocol — so
-/// the live viewport cannot scroll back through the conversation. See #16.
+/// Shows what the agent saved: clean turns, tool calls summarized, markdown
+/// rendered. Without that, or when it cannot be read, the raw captured terminal
+/// output. The structured path exists because agents can draw in the alternate
+/// screen buffer (DECSET 1049), which has no scrollback by terminal protocol,
+/// so the live viewport cannot scroll back through the conversation. See #16.
 struct TranscriptSheet: View {
+    @EnvironmentObject private var appState: AppState
     @ObservedObject var session: TerminalSession
     let sessionInfo: SessionInfo
 
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [TranscriptMessage] = []
-    @State private var jsonlPath: String?
-    @State private var lastModifiedTime: Date?
-    @State private var pollTask: Task<Void, Never>?
+    /// The conversation and the state of its files that `messages` shows.
+    @State private var shown: (id: String, stamp: String)?
     @State private var loadError: String?
     /// When on, the view auto-scrolls to the latest message as new content
     /// streams in. Turn off to read older content without being yanked down.
@@ -28,29 +26,8 @@ struct TranscriptSheet: View {
     /// message (same uuid, more text) that a count-only key would miss.
     @State private var dataVersion = 0
 
-    init(session: TerminalSession, sessionInfo: SessionInfo) {
-        self.session = session
-        self.sessionInfo = sessionInfo
-        // Resolve the JSONL path eagerly so subtitleText/statusLabel don't
-        // flash "raw terminal output" for one frame before the polling task
-        // overwrites them on first .onAppear.
-        let initialPath = Self.computeJSONLPath(for: sessionInfo)
-        self._jsonlPath = State(initialValue: initialPath)
-    }
-
-    /// Locates the JSONL for this session. Only uses
-    /// `sessionInfo.claudeSessionId` — does NOT fall back to the most-
-    /// recently-modified JSONL in the project directory, which would
-    /// silently render an unrelated `claude` run if the user launched one
-    /// in the same cwd outside Canopy.
-    private static func computeJSONLPath(for sessionInfo: SessionInfo) -> String? {
-        guard let sessionId = sessionInfo.claudeSessionId else { return nil }
-        let path = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: sessionInfo.workingDirectory,
-            sessionId: sessionId
-        )
-        return FileManager.default.fileExists(atPath: path) ? path : nil
-    }
+    private var agent: (any AgentAdapter)? { Agents.adapter(for: sessionInfo.agent) }
+    private var agentName: String { agent?.displayName ?? sessionInfo.agent.rawValue }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,11 +38,8 @@ struct TranscriptSheet: View {
             footer
         }
         .frame(width: 760, height: 580)
-        .onAppear { startPolling() }
-        .onDisappear {
-            pollTask?.cancel()
-            pollTask = nil
-        }
+        // Starts over when `/clear` moves the tab to another conversation.
+        .task(id: sessionInfo.agentSessionId) { await follow() }
     }
 
     // MARK: - Header
@@ -91,8 +65,8 @@ struct TranscriptSheet: View {
     }
 
     private var subtitleText: String {
-        if jsonlPath != nil {
-            return sessionInfo.name + " · Claude Code session"
+        if shown != nil, loadError == nil {
+            return sessionInfo.name + " · \(agentName) session"
         }
         return sessionInfo.name + " · raw terminal output"
     }
@@ -104,10 +78,11 @@ struct TranscriptSheet: View {
     @ViewBuilder
     private var content: some View {
         if let loadError {
-            errorState(loadError)
-        } else if !messages.isEmpty {
+            notice(loadError)
+        }
+        if !messages.isEmpty {
             messageList
-        } else if jsonlPath == nil {
+        } else if shown == nil || loadError != nil {
             rawFallback
         } else {
             emptyState
@@ -119,7 +94,7 @@ struct TranscriptSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(messages) { message in
-                        TranscriptMessageView(message: message)
+                        TranscriptMessageView(message: message, agentName: agentName)
                     }
                     Color.clear.frame(height: 1).id(Self.bottomAnchorID)
                 }
@@ -186,7 +161,7 @@ struct TranscriptSheet: View {
                 .foregroundStyle(.tertiary)
             Text("No transcript yet")
                 .font(.headline)
-            Text("Claude Code writes its conversation to disk as you go. Send a message and it will appear here.")
+            Text("\(agentName) saves its conversation as you go. Send a message and it will appear here.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -196,18 +171,18 @@ struct TranscriptSheet: View {
         .background(Color(nsColor: .textBackgroundColor))
     }
 
-    private func errorState(_ message: String) -> some View {
-        VStack(spacing: 6) {
+    private func notice(_ message: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 24))
                 .foregroundStyle(.orange)
-            Text("Could not read transcript")
-                .font(.headline)
-            Text(message)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(message + (messages.isEmpty ? " This is the terminal's output instead." : ""))
+                .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Footer
@@ -242,71 +217,58 @@ struct TranscriptSheet: View {
     private func copyOutput() {
         let text = messages.isEmpty
             ? session.getFullText()
-            : ClaudeTranscriptLoader.plainText(messages: messages)
+            : ClaudeTranscriptLoader.plainText(messages: messages, agentName: agentName)
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     private var statusLabel: String {
-        if jsonlPath != nil {
+        if shown != nil, loadError == nil || !messages.isEmpty {
             return "\(messages.count) messages"
         }
         return "\(session.getFullText().count.formatted()) chars"
     }
 
-    // MARK: - Polling
+    // MARK: - Following
 
-    /// While the sheet is visible, re-read the JSONL when its mtime changes.
-    /// 500 ms is the gap Claude Code typically writes at, so we follow new
-    /// turns within one tick without burning CPU between them.
-    private func startPolling() {
-        // .onAppear can fire multiple times for the same view instance
-        // (re-renders of the sheet host); cancel any prior loop before
-        // starting a new one or we'd leak concurrent file-system polls.
-        pollTask?.cancel()
-        pollTask = Task { @MainActor in
-            await reloadIfChanged()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled else { return }
-                await reloadIfChanged()
-            }
-        }
+    private enum Reading: Sendable {
+        case nothingSaved, unchanged
+        case messages([TranscriptMessage], stamp: String)
+        case failed(String, stamp: String)
     }
 
-    /// Check mtime on @MainActor (cheap stat), then hop to a detached task
-    /// for the read+parse so a multi-MB JSONL doesn't block UI. Only commit
-    /// `lastModifiedTime` and bump `dataVersion` on parse success — otherwise
-    /// the next tick would short-circuit on mtime equality and the error
-    /// state would stick until Claude wrote another byte.
-    private func reloadIfChanged() async {
-        guard let path = jsonlPath else { return }
-        let fm = FileManager.default
-        guard let attrs = try? fm.attributesOfItem(atPath: path),
-              let mtime = attrs[.modificationDate] as? Date
-        else {
-            // File doesn't exist yet — session may not have produced any output.
-            if !messages.isEmpty { messages = [] }
+    /// While the sheet is visible, reads the conversation again when it has
+    /// changed. Looks twice a second, or less often when reading takes long.
+    private func follow() async {
+        guard let agent, let id = sessionInfo.agentSessionId else {
+            (messages, shown, loadError) = ([], nil, nil)
             return
         }
-        if lastModifiedTime == mtime { return }
-
-        let result: Result<[TranscriptMessage], Error> = await Task.detached {
-            do { return .success(try ClaudeTranscriptLoader.load(path: path)) }
-            catch { return .failure(error) }
-        }.value
-
-        switch result {
-        case .success(let parsed):
-            messages = parsed
-            loadError = nil
-            lastModifiedTime = mtime
-            dataVersion &+= 1
-        case .failure(let error):
-            loadError = error.localizedDescription
-            // Deliberately NOT updating lastModifiedTime — we want the next
-            // tick to retry rather than sit on the error until mtime changes.
+        if shown?.id != id { (messages, shown, loadError) = ([], nil, nil) }
+        let environment = await appState.loadAgentEnvironment()
+        let folder = sessionInfo.workingDirectory
+        while !Task.isCancelled {
+            let started = ContinuousClock.now
+            let last = shown?.stamp
+            let reading = await Task.detached { () -> Reading in
+                guard let stamp = agent.transcriptStamp(id: id, folder: folder, in: environment) else { return .nothingSaved }
+                guard stamp != last else { return .unchanged }
+                do { return .messages(try await agent.transcript(id: id, folder: folder, in: environment), stamp: stamp) }
+                catch { return .failed(error.localizedDescription, stamp: stamp) }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch reading {
+            case .unchanged: break
+            case .nothingSaved: (messages, shown, loadError) = ([], nil, nil)
+            case .messages(let read, let stamp):
+                (messages, shown, loadError) = (read, (id, stamp), nil)
+                dataVersion &+= 1
+            case .failed(let reason, let stamp):
+                // What was read before is still true.
+                (shown, loadError) = ((id, stamp), reason)
+            }
+            try? await Task.sleep(for: max(.milliseconds(500), (ContinuousClock.now - started) * 5))
         }
     }
 }
@@ -319,6 +281,7 @@ struct TranscriptSheet: View {
 /// they don't drown the conversation.
 struct TranscriptMessageView: View {
     let message: TranscriptMessage
+    let agentName: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -326,7 +289,7 @@ struct TranscriptMessageView: View {
                 Image(systemName: message.role == .user ? "person.circle.fill" : "sparkle")
                     .font(.system(size: 11))
                     .foregroundStyle(message.role == .user ? Color.accentColor : Color.purple)
-                Text(message.role == .user ? "You" : "Claude")
+                Text(message.role == .user ? "You" : agentName)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 // Per-message, never a session-level header: the model can

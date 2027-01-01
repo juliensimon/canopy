@@ -258,7 +258,7 @@ struct SettingsTests {
             claudeFlags: "", sbxFlags: "", containerImage: "img", containerFlags: "",
             extraMountPaths: [dir], disableAltScreen: true
         )
-        #expect(command.contains(#"--volume "/private\#(dir)":"/private\#(dir)""#))
+        #expect(command.contains("--volume '/private\(dir):/private\(dir)'"))
     }
 
     @Test func unsafeContainerWorkingDirectories() {
@@ -379,57 +379,35 @@ struct SettingsTests {
 
     // MARK: - Persistence
 
-    // Persists to a temp path: tests must never touch the user's real
-    // ~/.config/canopy/settings.json (this test used to reset it to
-    // defaults on every run).
+    // In a temporary folder: tests must never touch the user's real
+    // ~/.config/canopy (this test used to reset it to defaults on every run).
+    private func withSettingsFile(_ body: (StateFile<CanopySettings>) throws -> Void) throws {
+        let dir = NSTemporaryDirectory() + "canopy-settings-test-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try body(StateFile("settings", label: "settings", configDir: dir))
+    }
+
     @Test func saveAndLoad() throws {
-        let dir = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("canopy-settings-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = (dir as NSString).appendingPathComponent("settings.json")
-
-        var settings = CanopySettings()
-        settings.autoStartClaude = true
-        settings.claudeFlags = "--model haiku"
-        settings.save(to: path)
-
-        let loaded = CanopySettings.load(from: path)
-        #expect(loaded.autoStartClaude == true)
-        #expect(loaded.claudeFlags == "--model haiku")
+        try withSettingsFile { file in
+            var settings = CanopySettings()
+            settings.claudeFlags = "--model haiku"
+            settings.sandboxBackend = .claudeNative
+            try file.save(settings)
+            guard case .value(let loaded) = file.load() else { Issue.record("not loaded"); return }
+            #expect(loaded.claudeFlags == "--model haiku")
+            #expect(loaded.sandboxBackend == .claudeNative)
+        }
     }
 
-    @Test func loadFromMissingPathReturnsDefaults() {
-        let loaded = CanopySettings.load(from: "/nonexistent/canopy/settings.json")
-        #expect(loaded.claudeFlags == "--permission-mode auto")
-        #expect(loaded.sandboxBackend == .off)
-    }
-
-    @Test func loadFromCorruptFileBacksItUpBeforeResetting() throws {
-        // A corrupt file must not silently flatten the user's config (which
-        // would also silently turn sandboxing OFF) -- keep the evidence.
-        let dir = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("canopy-settings-corrupt-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        let path = (dir as NSString).appendingPathComponent("settings.json")
-        try "{not json".write(toFile: path, atomically: true, encoding: .utf8)
-
-        let loaded = CanopySettings.load(from: path)
-
-        #expect(loaded.sandboxBackend == .off) // defaults
-        #expect(FileManager.default.fileExists(atPath: path + ".corrupt"))
+    @Test func nothingSavedYetMeansDefaults() throws {
+        try withSettingsFile { file in
+            guard case .none = file.load() else { Issue.record("expected none"); return }
+        }
     }
 
     @Test func saveReportsFailure() {
-        let settings = CanopySettings()
-        #expect(settings.save(to: "/nonexistent-dir-xyz/settings.json") == false)
-
-        let dir = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("canopy-save-ok-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-        #expect(settings.save(to: (dir as NSString).appendingPathComponent("settings.json")) == true)
+        let file = StateFile<CanopySettings>("settings", label: "settings", configDir: "/dev/null/nope")
+        #expect(throws: (any Error).self) { try file.save(CanopySettings()) }
     }
 
     // MARK: - Sandbox — Claude native (Seatbelt)

@@ -5,7 +5,7 @@ Images referenced by the main project README.
 | File | Purpose |
 |---|---|
 | `hero.png` | Headline shot — main window with multiple tabs |
-| `activity.png` | Activity dashboard — token tracking + heatmap |
+| `usage.png` | Usage — tokens by agent and model, and when. Made-up numbers |
 | `terminal-search.png` | `Cmd+F` incremental search in the terminal |
 | `split-terminal.png` | `Cmd+Shift+D` split shell pane |
 | `merge-finish.png` | Merge & Finish confirmation sheet |

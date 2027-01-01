@@ -48,13 +48,15 @@ A session is a terminal running in a directory. There are two kinds:
 - **Worktree sessions**: Tied to a project and a git worktree. Canopy manages their lifecycle.
 - **Plain sessions**: A terminal in any directory. Use these for one-off tasks.
 
-### Claude Code integration
+### Agents
 
-When Canopy creates or opens a session, it can auto-start Claude Code with your preferred flags (e.g., `--permission-mode auto`).
+A session runs Claude Code, Codex, Vibe, Pi or OpenCode. When Canopy creates or opens a session, it can start the agent for you with your preferred flags (e.g., `--permission-mode auto` for Claude). Choose the agent in **Settings → Agents**, per project, or per session.
 
-Canopy **assigns** each session its conversation ID rather than guessing it. A new session launches with `--session-id <uuid>`; every launch after that uses `--resume <id>` for that exact conversation. The two flags are mutually exclusive and exactly one is emitted.
+Canopy ties each tab to one conversation. It **assigns** the ID rather than guessing it: Claude launches with `--session-id <uuid>`, and every launch after that uses `--resume <id>` for that exact conversation. Vibe, Pi and OpenCode work the same way with flags of their own. Codex picks its own ID, and Canopy reads which conversation it has open.
 
-This matters because a tab is bound to its own conversation from the moment it starts: running `claude` yourself in the same directory can't hijack it, and the transcript viewer and token counts work immediately rather than only after a restart. Scanning `~/.claude/projects/` survives in one place only — opening a worktree that already has history, where there is no ID to assign and the most recent conversation is adopted.
+This matters because a tab is bound to its own conversation: running the agent yourself in another terminal can't hijack it. When you start a new conversation in the tab, with `/clear` or `/new`, the tab follows. Canopy searches for a conversation in one case only: opening a worktree where Claude already has history goes on with the most recent one.
+
+Codex and Vibe can share one background server between all their windows. Canopy starts them without it (`--no-daemon` for Codex, `VIBE_EXPERIMENTAL_SHARED_APP_SERVER=0` for Vibe), so it knows which conversation is in which tab, and closing a tab ends its work. Codex needs a version from September 2026 or later for this. If your Codex flags contain `--remote`, Canopy leaves that choice alone and cannot tell which conversation the tab is on.
 
 ### Sandbox modes
 
@@ -190,7 +192,7 @@ In short: sandboxing protects *your machine* from the agent. It does not protect
    - Pick your project
    - Select a base branch (Canopy auto-detects `main`, `master`, `develop`, or `dev`)
    - Name your feature branch (e.g., `feat/user-auth`)
-   - Optionally pick a sandbox **and Claude flags** just for this session (defaults to the project/global setting -- see [Sandbox modes](#sandbox-modes))
+   - Optionally pick an agent, its flags **and a sandbox** just for this session (defaults to the project/global setting -- see [Sandbox modes](#sandbox-modes))
 
 3. Canopy will:
    - Run `git worktree add` with your branch
@@ -198,7 +200,7 @@ In short: sandboxing protects *your machine* from the agent. It does not protect
    - Create symlinks for heavy directories
    - Run your setup commands
    - Open a terminal in the worktree
-   - Start Claude Code if auto-start is enabled
+   - Start the agent, unless you turned that off
 
 4. Work normally. Your main repo is untouched.
 
@@ -318,7 +320,7 @@ The Prompt Library lets you save prompts you use repeatedly and fire them at any
 
 **Sending a prompt:**
 
-Right-click a session → **Send Prompt**. The submenu shows your starred prompts at the top for quick access. **Browse All…** opens a searchable picker over the full library — type a few letters to filter by title or content, click to send.
+Right-click a session → **Send Prompt**. The submenu shows your starred prompts at the top for quick access. **Browse All…** opens a searchable picker over the full library — type a few letters to filter by title or content, click to send. A prompt is sent only when an agent is in front and reports its status (Claude Code 2.1.295 or later, and not inside `tmux`): a shell would run it as commands.
 
 **Managing prompts** (`Cmd+,` → **Prompt Library** tab):
 
@@ -340,7 +342,7 @@ All changes save immediately.
 
 Example: a prompt saved as `"Review {{branch}} — check for edge cases and write tests"` becomes `"Review feat/login — check for edge cases and write tests"` when sent to that session.
 
-Prompts are stored globally in `~/.config/canopy/prompts.json` and shared across all projects and sessions.
+Prompts are stored globally in `~/.config/canopy/v2/prompts.json` and shared across all projects and sessions.
 
 ---
 
@@ -350,9 +352,10 @@ Prompts are stored globally in `~/.config/canopy/prompts.json` and shared across
 
 | Setting | Default | Purpose |
 |---------|---------|---------|
-| Auto-start Claude | On | Launch Claude Code when opening a session |
-| Host CLI version | *(read-only)* | The `claude --version` of the host CLI, shown in the Claude Code section — useful when diagnosing version-keyed behavior changes or drift against the sandbox image |
-| Claude flags | `--permission-mode auto` | Flags passed to the `claude` command. Overridable per project and per session |
+| Default agent | Claude | The agent for new sessions. Overridable per project and per session |
+| Start the agent automatically in new sessions | On | Off gives you only a shell |
+| Host CLI version | *(read-only)* | The `claude --version` of the host CLI, shown in the Agents section — useful when diagnosing version-keyed behavior changes or drift against the sandbox image |
+| Flags | `--permission-mode auto` for Claude | Flags for each agent's command, kept apart. Overridable per project and per session |
 | Sandbox | Off | Backend for isolated sessions: Claude sandbox (Bash only, nothing to install), Docker Sandbox (`sbx`, legacy, requires Docker Desktop), or Apple container (requires macOS 26+, Apple silicon) |
 | Sandbox flags | *(empty)* | Additional flags passed to `sbx run` (e.g., `--memory 8g`) |
 | Container image | `canopy-claude` | OCI image used by the Apple container backend; **Build Image** creates it from the built-in recipe (see [Sandbox modes](#sandbox-modes)) |
@@ -362,13 +365,13 @@ Prompts are stored globally in `~/.config/canopy/prompts.json` and shared across
 | IDE path | `/Applications/Cursor.app` | App used for "Open in IDE" |
 | Terminal path | `/System/Applications/Utilities/Terminal.app` | App used for "Open in Terminal" in session context menus |
 | Notify when sessions finish | On | Show a macOS notification when a background session finishes a turn, or a turn ends in an error |
-| Notify when sessions need input | On | Notify when Claude blocks on a permission prompt or a question, and say which. Also fires while Canopy is in front — unless you're already on that exact tab — since the blocked session usually isn't the one on screen. Needs Claude Code 2.1.295 or later |
+| Notify when sessions need input | On | Notify when an agent blocks on a permission prompt or a question, and say which. Also fires while Canopy is in front — unless you're already on that exact tab — since the blocked session usually isn't the one on screen. For Claude, needs Claude Code 2.1.295 or later |
 | Check for updates on launch | On | Check GitHub once a day for a newer release (the Updates section also has a "Check for Updates Now" button) |
 | `gh` CLI path | *auto-detected* | Used for open PR data. Leave blank to use `PATH` lookup; override if Homebrew is in a non-standard location. |
 | `sbx` CLI path | *auto-detected* | Used when the Docker Sandbox backend is enabled. Same auto-detect/override behavior as `gh`. |
 | `container` CLI path | *auto-detected* | Used when the Apple container backend is enabled. Same auto-detect/override behavior as `gh`. |
 
-Per-project overrides for auto-start, Claude flags, and sandbox mode are available in the project edit sheet. Claude flags and sandbox mode go one level further: the New Worktree Session sheet overrides them for a single session, so you can run one branch on a different model without touching its siblings. An empty flags field inherits; it is not the same as "no flags".
+Per-project overrides for the agent, its automatic start, its flags, and sandbox mode are available in the project edit sheet. The agent, flags and sandbox mode go one level further: the New Worktree Session sheet overrides them for a single session, so you can run one branch on a different model without touching its siblings. An empty flags field inherits; it is not the same as "no flags".
 
 ## Keyboard shortcuts
 
@@ -381,7 +384,7 @@ Per-project overrides for auto-start, Claude flags, and sandbox mode are availab
 | `Cmd+F` | Find in terminal output |
 | `Cmd+Shift+D` | Toggle split terminal |
 | `Cmd+Shift+C` | Copy transcript (in the Show Transcript sheet) |
-| `Cmd+Shift+A` | Activity dashboard |
+| `Cmd+Shift+A` | Usage |
 | `Cmd+Shift+S` | Cycle tab sort mode |
 | `Cmd+1`–`Cmd+9` | Jump to tab N |
 | `Cmd+,` | Settings |
@@ -391,24 +394,25 @@ The same list is available at any time via **Help > Keyboard Shortcuts**.
 
 ## Configuration files
 
-All configuration lives in `~/.config/canopy/`:
+All configuration lives in `~/.config/canopy/v2/`. Canopy 1.x kept its files one folder up; 2.0 starts from them and never changes them.
 
 | File | Contents |
 |------|----------|
 | `settings.json` | Global preferences |
 | `projects.json` | Project list and per-project config |
-| `projects.backup.json` | Automatic backup (created on every launch) |
 | `sessions.json` | Persisted sessions, restored on app restart |
-| `sessions.backup.json` | Automatic backup (created on every launch) |
 | `prompts.json` | Saved prompt library |
+| `*.backup.json` | The version before the last change, one for each file above |
+| `*.damaged-<date>.json` | A file Canopy could not read completely, kept so nothing is lost |
+| `usage-cache.json` | The token counts behind the Usage view |
 
 ## Tips
 
 - **Text selection in the terminal**: With **Show terminal scroll bar** on (the default), plain click-drag selects text — mouse reporting is off. With it off (fullscreen mode), mouse reporting is on so Claude Code's clickable menus and Cmd+click links work; hold `Option` while dragging to select text.
 - **Per-turn attribution**: each Claude turn in the transcript is labelled with the model and reasoning effort that produced it (e.g. `opus-5 · xhigh`). Older transcripts, and models with no effort setting, simply show less. **Copy** includes it, so a transcript pasted into an issue says which model wrote which turn.
-- **Show Transcript**: Right-click a session > Show Transcript… for a clean scrollable view of the conversation. When Claude Code is running, Canopy reads the structured JSONL session log (`~/.claude/projects/...`) and renders user/assistant turns with markdown formatting. The Copy button (⌘⇧C) puts the formatted markdown on the clipboard -- handy for pasting into PR descriptions or notes.
+- **Show Transcript**: Right-click a session > Show Transcript… for a clean scrollable view of the conversation. Canopy reads the conversation from the agent's own files and renders user/assistant turns with markdown formatting. The Copy button (⌘⇧C) puts the formatted markdown on the clipboard -- handy for pasting into PR descriptions or notes.
 - **Scrolling and the alternate screen buffer**: Claude Code ≥ 2.1.206 renders in the alternate screen buffer (DECSET 1049) by default, which has no scrollback by terminal protocol design -- the scroll bar disappears and the viewport can't scroll back. Canopy opts out by default via the **Show terminal scroll bar** setting (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`). Turn it off if you prefer Claude Code's alt-screen rendering; use Show Transcript to read history, or `Cmd+F` to search.
-- **Session resume**: Canopy assigns each session its own conversation ID at launch and resumes that exact one afterwards, so you continue where you left off. Reopening a worktree that already has history adopts its most recent conversation. Docker Sandbox (sbx) is the exception: its conversations stay inside the microVM, where `/resume` finds them. Every other backend resumes normally.
+- **Session resume**: Canopy assigns each session its own conversation ID at launch and resumes that exact one afterwards, so you continue where you left off. Opening a worktree where Claude already has history goes on with the most recent conversation. Docker Sandbox (sbx) is the exception: its conversations stay inside the microVM, where `/resume` finds them. Every other backend resumes normally.
 - **Worktree base directory**: By default, worktrees are created at `../canopy-worktrees/<project>/` (as siblings of your repo). Override this per-project if you prefer a different location.
 - **Quick rebuild**: Run `bash scripts/bundle.sh` then `open /Applications/Canopy.app`.
 

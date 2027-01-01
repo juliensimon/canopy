@@ -14,8 +14,8 @@ struct WorktreeSheet: View {
     @State private var branchName = ""
     @State private var baseBranch = ""
     @State private var branches: [BranchInfo] = []
-    @State private var sandboxOverride: SandboxBackend?
-    @State private var claudeFlags = ""
+    /// Nil until there is a project, whose agent it starts with.
+    @State private var options: SessionOptions?
     @State private var sandboxStatus: SandboxChecker.Status?
     @State private var checkingSandbox = false
     @State private var errorMessage: String?
@@ -31,24 +31,28 @@ struct WorktreeSheet: View {
         appState.projects.first { $0.id == selectedProjectId }
     }
 
-    /// Shows the value this session would inherit, so an empty field is
-    /// obviously "same as the project" rather than "no flags".
-    private var claudeFlagsPlaceholder: String {
-        let inherited = (selectedProject?.claudeFlags ?? appState.settings.claudeFlags)
-            .trimmingCharacters(in: .whitespaces)
-        // Naming an example flag when nothing is inherited would read as a
-        // real default -- say plainly that nothing is inherited, and keep the
-        // example only as a format hint.
-        return inherited.isEmpty
-            ? "No flags inherited — e.g. --model fable"
-            : "\(inherited) (inherited)"
+    private var chosen: Binding<SessionOptions> {
+        Binding(
+            get: { options ?? SessionOptions(project: selectedProject, settings: appState.settings) },
+            set: { options = $0 })
     }
 
-    /// Blank means "inherit", so store nil rather than letting an empty string
-    /// become an override that suppresses the project/global flags.
-    private func nilIfBlank(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? nil : trimmed
+    private var agent: AgentKind { chosen.wrappedValue.agent }
+
+    private var sandbox: SandboxBackend {
+        chosen.wrappedValue.effectiveSandbox(project: selectedProject, settings: appState.settings)
+    }
+
+    private var problem: String? {
+        chosen.wrappedValue.problem(
+            project: selectedProject, settings: appState.settings, environment: appState.agentEnvironment)
+    }
+
+    /// Shows the value this session would inherit, so an empty field is
+    /// obviously "same as the project" rather than "no flags".
+    private var flagsPlaceholder: String {
+        let inherited = chosen.wrappedValue.inheritedFlags(project: selectedProject, settings: appState.settings)
+        return inherited.isEmpty ? "No flags inherited" : "\(inherited) (inherited)"
     }
 
     private var isProjectLocked: Bool { preselectedProjectId != nil }
@@ -66,7 +70,9 @@ struct WorktreeSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 450, height: 460)
+        .frame(width: 450)
+        .frame(minHeight: 460)
+        .task { await appState.loadAgentEnvironment() }
         .onAppear {
             if let preId = preselectedProjectId {
                 selectedProjectId = preId
@@ -111,6 +117,7 @@ struct WorktreeSheet: View {
                     }
                     .labelsHidden()
                     .onChange(of: selectedProjectId) { _, _ in
+                        options = nil
                         loadBranches()
                     }
                 }
@@ -151,16 +158,32 @@ struct WorktreeSheet: View {
                     .textFieldStyle(.roundedBorder)
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Agent")
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                AgentPicker(
+                    selection: Binding(get: { agent }, set: { if let new = $0 { chosen.wrappedValue.choose(new) } }),
+                    choices: AgentChoice.all(in: appState.agentEnvironment, sandbox: sandbox, saved: agent))
+                    .labelsHidden()
+                if let problem, sandbox.supports(agent) {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    InstallHint(agent: agent)
+                }
+            }
+
             // Per-session sandbox override
             VStack(alignment: .leading, spacing: 4) {
                 Text("Sandbox")
                     .font(.subheadline)
                     .fontWeight(.medium)
                 Picker("", selection: Binding(
-                    get: { sandboxOverride },
+                    get: { chosen.wrappedValue.sandbox },
                     set: { newValue in
                         guard let backend = newValue, backend != .off else {
-                            sandboxOverride = newValue
+                            chosen.wrappedValue.sandbox = newValue
                             sandboxStatus = nil
                             return
                         }
@@ -169,7 +192,7 @@ struct WorktreeSheet: View {
                             let status = await SandboxChecker.check(backend: backend)
                             await MainActor.run {
                                 sandboxStatus = status
-                                sandboxOverride = status == .available ? backend : nil
+                                chosen.wrappedValue.sandbox = status == .available ? backend : nil
                                 checkingSandbox = false
                             }
                         }
@@ -177,18 +200,30 @@ struct WorktreeSheet: View {
                 )) {
                     Text("Use project default").tag(SandboxBackend?.none)
                     Text(SandboxBackend.off.displayName).tag(SandboxBackend?.some(.off))
-                    Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend?.some(.claudeNative))
-                    Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend?.some(.dockerSbx))
-                    Text(SandboxBackend.appleContainer.displayName).tag(SandboxBackend?.some(.appleContainer))
+                    Group {
+                        Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend?.some(.claudeNative))
+                        Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend?.some(.dockerSbx))
+                        Text(SandboxBackend.appleContainer.displayName).tag(SandboxBackend?.some(.appleContainer))
+                    }
+                    .selectionDisabled(agent != .claude)
                 }
                 .labelsHidden()
                 .disabled(checkingSandbox)
                 // The caveats belong where the choice is made, not only in
                 // Settings -- this picker is the per-session one.
-                if let backend = sandboxOverride {
+                if agent != .claude, problem == nil {
+                    Text("Sandboxes are not available for \(agent.displayName) yet. \(SandboxBackendUI.description(for: .off, agent: agent))")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else if let backend = chosen.wrappedValue.sandbox, problem == nil {
                     Text(SandboxBackendUI.description(for: backend))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
+                }
+                if let problem, !sandbox.supports(agent) {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
                 if let status = sandboxStatus, status != .available {
                     Text(SandboxBackendUI.warning(for: status))
@@ -197,15 +232,17 @@ struct WorktreeSheet: View {
                 }
             }
 
-            // Per-session claude flags override
+            // Per-session flags override
             VStack(alignment: .leading, spacing: 4) {
-                Text("Claude Flags")
+                Text("\(agent.displayName) flags")
                     .font(.subheadline)
                     .fontWeight(.medium)
-                TextField(claudeFlagsPlaceholder, text: $claudeFlags)
+                TextField(flagsPlaceholder, text: chosen.flags)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11, design: .monospaced))
-                Text("Any `claude` flag, e.g. --model fable, --effort xhigh. Empty inherits.")
+                Text(agent == .claude
+                    ? "Any `claude` flag, e.g. --model fable, --effort xhigh. Empty inherits."
+                    : "Any flag of the `\(Agents.adapter(for: agent)?.executable ?? agent.rawValue)` command. Empty inherits.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -260,7 +297,7 @@ struct WorktreeSheet: View {
                 Spacer()
                 Button("Create Session") { createWorktree() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(selectedProject == nil || branchName.isEmpty || baseBranch.isEmpty || isCreating || checkingSandbox)
+                    .disabled(selectedProject == nil || branchName.isEmpty || baseBranch.isEmpty || isCreating || checkingSandbox || problem != nil)
             }
         }
     }
@@ -299,8 +336,9 @@ struct WorktreeSheet: View {
                     project: project,
                     branchName: branchName,
                     baseBranch: baseBranch,
-                    claudeFlags: nilIfBlank(claudeFlags),
-                    sandboxBackend: sandboxOverride
+                    agent: agent,
+                    agentFlags: chosen.wrappedValue.ownFlags,
+                    sandboxBackend: chosen.wrappedValue.sandbox
                 )
                 await MainActor.run { dismiss() }
             } catch {

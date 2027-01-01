@@ -32,7 +32,7 @@ let package = Package(
             name: "CanopyTests",
             dependencies: ["Canopy"],
             path: "Tests",
-            exclude: ["CLAUDE.md"]
+            exclude: ["CLAUDE.md", "Fixtures"]
         ),
     ]
 )

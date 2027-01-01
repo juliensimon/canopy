@@ -89,7 +89,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo":"/Users/x/dev/repo""#))
+        #expect(state.claudeCommand(for: session).contains("--volume '/Users/x/dev/repo:/Users/x/dev/repo'"))
     }
 
     @Test func nonWorktreeSessionGetsNoRepoMount() {
@@ -104,7 +104,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo""#))
+        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
     }
 
     @Test func worktreeSessionAtRepoPathDoesNotDoubleMount() {
@@ -121,7 +121,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo""#))
+        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
     }
 
     // MARK: - Per-session Claude flags
@@ -139,7 +139,7 @@ struct SessionSandboxTests {
         state.projects = [project]
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp", projectId: project.id,
-            claudeFlags: "--model fable"
+            agentFlags: "--model fable"
         )
 
         #expect(state.claudeCommand(for: session) == "claude --model fable")
@@ -178,7 +178,7 @@ struct SessionSandboxTests {
         state.projects = [project]
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp", projectId: project.id,
-            claudeFlags: ""
+            agentFlags: ""
         )
 
         #expect(state.claudeCommand(for: session) == "claude")
@@ -186,11 +186,11 @@ struct SessionSandboxTests {
 
     @Test func sessionFlagsRoundTripThroughSessionsJSON() throws {
         let session = SessionInfo(
-            name: "s", workingDirectory: "/tmp", claudeFlags: "--model fable"
+            name: "s", workingDirectory: "/tmp", agentFlags: "--model fable"
         )
         let data = try JSONEncoder().encode(session)
         let decoded = try JSONDecoder().decode(SessionInfo.self, from: data)
-        #expect(decoded.claudeFlags == "--model fable")
+        #expect(decoded.agentFlags == "--model fable")
     }
 
     /// Sessions saved before the field existed must decode to nil (inherit),
@@ -206,7 +206,7 @@ struct SessionSandboxTests {
         }
         """
         let session = try JSONDecoder().decode(SessionInfo.self, from: json.data(using: .utf8)!)
-        #expect(session.claudeFlags == nil)
+        #expect(session.agentFlags == nil)
     }
 
     /// The picker and the resolution chain are useless if the sheet's value
@@ -218,10 +218,10 @@ struct SessionSandboxTests {
         state.projects = [project]
         state.openWorktreeSession(
             project: project, worktreePath: "/tmp/wt", branch: "b",
-            claudeFlags: "--model fable"
+            agentFlags: "--model fable"
         )
 
-        #expect(state.sessions.first?.claudeFlags == "--model fable")
+        #expect(state.sessions.first?.agentFlags == "--model fable")
     }
 
     /// Per-session flags are new untrusted input reaching the
@@ -232,7 +232,7 @@ struct SessionSandboxTests {
         state.projects = [project]
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp", projectId: project.id,
-            claudeFlags: "--model 'o'pus",
+            agentFlags: "--model 'o'pus",
             sandboxBackend: .appleContainer
         )
 
@@ -251,7 +251,7 @@ struct SessionSandboxTests {
         state.projects = [project]
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp", projectId: project.id,
-            claudeFlags: "--model fable",
+            agentFlags: "--model fable",
             sandboxBackend: .appleContainer
         )
 
@@ -433,14 +433,14 @@ struct SessionSandboxTests {
         state.projects = [project]
 
         let inherited = SessionInfo(name: "s", workingDirectory: "/tmp", projectId: project.id)
-        #expect(state.resolvedClaudeFlags(for: inherited) == "--project")
+        #expect(state.agentFlags(for: inherited) == "--project")
         #expect(state.claudeCommand(for: inherited).contains("--project"))
 
         let overridden = SessionInfo(
             name: "s", workingDirectory: "/tmp", projectId: project.id,
-            claudeFlags: "--model fable"
+            agentFlags: "--model fable"
         )
-        #expect(state.resolvedClaudeFlags(for: overridden) == "--model fable")
+        #expect(state.agentFlags(for: overridden) == "--model fable")
         #expect(state.claudeCommand(for: overridden) == "claude --model fable")
     }
 
@@ -448,8 +448,8 @@ struct SessionSandboxTests {
     @Test func resolvedFlagsPreserveExplicitlyEmpty() {
         let state = makeState()
         state.settings.claudeFlags = "--global"
-        let session = SessionInfo(name: "s", workingDirectory: "/tmp", claudeFlags: "")
-        #expect(state.resolvedClaudeFlags(for: session).isEmpty)
+        let session = SessionInfo(name: "s", workingDirectory: "/tmp", agentFlags: "")
+        #expect(state.agentFlags(for: session).isEmpty)
     }
 
     /// Every backend needs a name, and they must be distinct -- Session Info
@@ -493,7 +493,7 @@ struct SessionSandboxTests {
             worktreePath: "/Users/x/dev/wt"
         )
 
-        #expect(state.resolvedClaudeFlags(for: session).isEmpty)
+        #expect(state.agentFlags(for: session).isEmpty)
         #expect(state.effectiveClaudeFlags(for: session).contains("--add-dir '/Users/x/dev/repo'"))
     }
 
@@ -522,7 +522,7 @@ struct SessionSandboxTests {
         let session = SessionInfo(name: "s", workingDirectory: "/tmp")
 
         #expect(state.effectiveClaudeFlags(for: session)
-                == state.resolvedClaudeFlags(for: session))
+                == state.agentFlags(for: session))
     }
 
 }

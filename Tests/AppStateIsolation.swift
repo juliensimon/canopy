@@ -11,7 +11,7 @@ import Foundation
 /// Shared rather than copied per suite: this encodes the isolation policy, not
 /// a one-line convenience, and five copies of it would drift the first time
 /// the policy changed. The write is not always obvious at the call site --
-/// `renameSession`, `updateProject`, `assignClaudeSessionId` and
+/// `renameSession`, `updateProject`, `assignConversationId` and
 /// `openWorktreeSession` all persist without saying so -- which is the reason
 /// the guard bans the bare initialiser outright rather than trying to spot
 /// the writes.

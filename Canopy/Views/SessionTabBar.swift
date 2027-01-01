@@ -141,7 +141,6 @@ struct SessionTab: View {
                 .fill(dotColor)
                 .opacity(activity == .idle ? 0.5 : 1.0)
                 .frame(width: 7, height: 7)
-                .help(activityHelp ?? activity.label)
 
             Text(session.name)
                 .font(.system(size: 11, weight: isActive ? .semibold : .regular))
@@ -175,6 +174,7 @@ struct SessionTab: View {
         }
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
+        .help("\(session.agentName): \(activityHelp ?? activity.label)")
     }
 
     private var dotColor: Color {

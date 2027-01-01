@@ -493,7 +493,7 @@ struct GitService {
 
     // MARK: - Private
 
-    /// Box for handing `Data` read on a background queue back to the caller.
+    /// Box for handing `Data` read on another thread back to the caller.
     /// Safe because `runProcess` only reads `.data` after a `DispatchGroup`
     /// barrier, which establishes the necessary happens-before ordering.
     private final class OutputBox: @unchecked Sendable { var data = Data() }
@@ -502,7 +502,7 @@ struct GitService {
     /// given stdout/stderr pipes set) and returns its exit status with both
     /// streams fully captured.
     ///
-    /// Reads stdout on the calling thread while a background queue drains stderr,
+    /// Reads stdout on the calling thread while another thread drains stderr,
     /// so both pipes empty *concurrently with* the running child. This is the
     /// only ordering that cannot deadlock: the previous "waitUntilExit() then
     /// read" pattern hung forever once a child wrote more than the OS pipe buffer
@@ -515,7 +515,9 @@ struct GitService {
         let group = DispatchGroup()
         let errHandle = stderr.fileHandleForReading
         group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
+        // A thread of its own. A global queue gets none while every thread of
+        // Swift concurrency is blocked here, and then nothing runs again.
+        Thread.detachNewThread {
             errBox.data = errHandle.readDataToEndOfFile()
             group.leave()
         }

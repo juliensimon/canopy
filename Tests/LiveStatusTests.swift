@@ -19,6 +19,8 @@ final class LiveStatusTests {
 
     init() {
         session = TerminalSession(id: UUID(), workingDirectory: NSTemporaryDirectory())
+        // Not the user's own shell: what is typed would end up in its history.
+        session.environment = { ["HOME=\(NSTemporaryDirectory())", "PATH=/usr/bin:/bin", "TERM=xterm-256color"] }
         session.onActivityChange = { [weak self] _, _, new in self?.changes.append(new) }
         session.onOutputSettled = { [weak self] _ in self?.settled += 1 }
     }
@@ -480,6 +482,22 @@ final class LiveStatusTests {
         #expect(try await wait(15) { session.activity == .needsInput }, "report never arrived")
         #expect(try await wait(15) { session.agentStatus == nil }, "status outlived the program")
         #expect(session.activity == .idle)
+    }
+
+    /// Codex takes a Return that closely follows text for part of a paste, and
+    /// adds a line instead of sending the prompt.
+    @Test func returnDoesNotLookPasted() async throws {
+        try await startShell()
+        defer { session.stop() }
+        session.sendCommand(#"/usr/bin/perl -MTime::HiRes=time -e '$|=1; system("stty raw -echo"); print "rea"."dy"; sysread(STDIN,$a,99); $t=time; sysread(STDIN,$b,9); printf("[%s|%d|%d]", $a, ord($b), (time-$t)*1000); sleep 9'"#)
+        #expect(try await wait(15) { session.getFullText().contains("ready") })
+        session.sendCommand("hello")
+        var gap: Int?
+        #expect(try await wait(15) {
+            gap = session.getFullText().firstMatch(of: #/\[hello\|13\|(\d+)\]/#).flatMap { Int($0.1) }
+            return gap != nil
+        })
+        #expect(try #require(gap) > 150)
     }
 
     /// Reports that it is blocked, then waits. Redraws when it is resumed, as

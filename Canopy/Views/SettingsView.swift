@@ -6,7 +6,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
 
     @State private var autoStartClaude: Bool
-    @State private var claudeFlags: String
+    @State private var defaultAgent: AgentKind
+    @State private var flags: FlagEdits
     @State private var confirmBeforeClosing: Bool
     @State private var idePath: String
     @State private var terminalPath: String
@@ -14,7 +15,11 @@ struct SettingsView: View {
     @State private var notifyOnNeedsInput: Bool
     @State private var disableAltScreen: Bool
     @State private var checkForUpdatesOnLaunch: Bool
-    @State private var sandboxBackend: SandboxBackend
+    @State private var sandboxChoice: SandboxChoice
+    private var sandboxBackend: SandboxBackend {
+        get { sandboxChoice.backend ?? .off }
+        nonmutating set { sandboxChoice = SandboxChoice(newValue) }
+    }
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -29,11 +34,11 @@ struct SettingsView: View {
     @State private var sbxPath: String
     @State private var containerPath: String
     @State private var claudeVersion: String?
-    @State private var versionChecked = false
 
     init(settings: CanopySettings) {
         self._autoStartClaude = State(initialValue: settings.autoStartClaude)
-        self._claudeFlags = State(initialValue: settings.claudeFlags)
+        self._defaultAgent = State(initialValue: settings.defaultAgent)
+        self._flags = State(initialValue: FlagEdits(own: settings.agentFlags))
         self._confirmBeforeClosing = State(initialValue: settings.confirmBeforeClosing)
         self._idePath = State(initialValue: settings.idePath)
         self._terminalPath = State(initialValue: settings.terminalPath)
@@ -41,7 +46,7 @@ struct SettingsView: View {
         self._notifyOnNeedsInput = State(initialValue: settings.notifyOnNeedsInput)
         self._disableAltScreen = State(initialValue: settings.disableAltScreen)
         self._checkForUpdatesOnLaunch = State(initialValue: settings.checkForUpdatesOnLaunch)
-        self._sandboxBackend = State(initialValue: settings.sandboxBackend)
+        self._sandboxChoice = State(initialValue: settings.sandboxChoice)
         self._sbxFlags = State(initialValue: settings.sbxFlags)
         self._containerImage = State(initialValue: settings.containerImage)
         self._containerFlags = State(initialValue: settings.containerFlags)
@@ -54,6 +59,8 @@ struct SettingsView: View {
         TabView {
             generalTab
                 .tabItem { Label("General", systemImage: "gear") }
+            agentsTab
+                .tabItem { Label("Agents", systemImage: "terminal") }
             PromptLibrarySettingsView()
                 .tabItem { Label("Prompt Library", systemImage: "text.book.closed") }
         }
@@ -66,169 +73,139 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Claude Code section
+                    // Sandbox section
                     GroupBox {
                         VStack(alignment: .leading, spacing: 12) {
-                            Toggle("Auto-start Claude Code in new sessions", isOn: $autoStartClaude)
+                            Picker("Sandbox", selection: Binding(
+                                get: { sandboxChoice },
+                                set: { choice in
+                                    guard let newValue = choice.backend else { return }
+                                    if newValue == .off {
+                                        sandboxBackend = .off
+                                        sandboxStatus = nil
+                                    } else {
+                                        verifySandbox(newValue)
+                                    }
+                                }
+                            )) {
+                                SandboxBackendUI.choices(saved: sandboxChoice)
+                            }
+                            .disabled(checkingSandbox)
+
+                            Text(SandboxBackendUI.description(for: sandboxChoice))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            if let warning = SandboxBackendUI.warning(for: defaultAgent, in: sandboxBackend) {
+                                Text(warning)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
 
                             HStack(spacing: 4) {
-                                Text("Host CLI version:")
+                                Text("Claude starts with:")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                Text(claudeVersion ?? (versionChecked ? "not found" : "checking…"))
+                                Text(previewCommand)
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(claudeVersion == nil ? .tertiary : .primary)
+                                    .foregroundStyle(.primary)
                             }
-                            // One element: a label on the value Text alone
-                            // would replace the version for VoiceOver.
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Claude Code CLI version")
-                            .accessibilityValue(claudeVersion ?? (versionChecked ? "not found" : "checking"))
 
-                            if autoStartClaude {
+                            if let status = sandboxStatus, status != .available {
+                                Text(sandboxWarning(for: status))
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+
+                            if sandboxBackend == .dockerSbx {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Default CLI flags")
+                                    Text("Sandbox flags")
                                         .font(.subheadline)
                                         .fontWeight(.medium)
-                                    TextField("e.g. --model fable --verbose", text: $claudeFlags)
+                                    TextField("e.g. --memory 8g", text: $sbxFlags)
                                         .textFieldStyle(.roundedBorder)
                                         .font(.system(size: 12, design: .monospaced))
-                                    Text("These flags are appended to the `claude` command. Any `claude` flag works, e.g. --model fable, --effort xhigh, --safe-mode. Per-project and per-session overrides take precedence.")
+                                    Text("Additional flags passed to `sbx run`.")
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
                                 }
+                            }
 
-                                HStack(spacing: 4) {
-                                    Text("Command:")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(previewCommand)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.primary)
-                                }
-                                .padding(.top, 4)
-
-                                Divider()
-
-                                Picker("Sandbox", selection: Binding(
-                                    get: { sandboxBackend },
-                                    set: { newValue in
-                                        if newValue == .off {
-                                            sandboxBackend = .off
-                                            sandboxStatus = nil
-                                        } else {
-                                            verifySandbox(newValue)
-                                        }
-                                    }
-                                )) {
-                                    Text(SandboxBackend.off.displayName).tag(SandboxBackend.off)
-                                    Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend.claudeNative)
-                                    Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend.dockerSbx)
-                                    Text(SandboxBackend.appleContainer.displayName).tag(SandboxBackend.appleContainer)
-                                }
-                                .disabled(checkingSandbox)
-
-                                Text(SandboxBackendUI.description(for: sandboxBackend))
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-
-                                if let status = sandboxStatus, status != .available {
-                                    Text(sandboxWarning(for: status))
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
-
-                                if sandboxBackend == .dockerSbx {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Sandbox flags")
-                                            .font(.subheadline)
-                                            .fontWeight(.medium)
-                                        TextField("e.g. --memory 8g", text: $sbxFlags)
+                            if sandboxBackend == .appleContainer {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Container image")
+                                        .font(.subheadline)
+                                        .fontWeight(.medium)
+                                    HStack {
+                                        TextField("canopy-claude", text: $containerImage)
                                             .textFieldStyle(.roundedBorder)
                                             .font(.system(size: 12, design: .monospaced))
-                                        Text("Additional flags passed to `sbx run`.")
-                                            .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
-
-                                if sandboxBackend == .appleContainer {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Container image")
-                                            .font(.subheadline)
-                                            .fontWeight(.medium)
-                                        HStack {
-                                            TextField("canopy-claude", text: $containerImage)
-                                                .textFieldStyle(.roundedBorder)
-                                                .font(.system(size: 12, design: .monospaced))
-                                                .onChange(of: containerImage) { _, _ in
-                                                    imageExists = nil
-                                                    buildError = nil
-                                                }
-                                            Button(buildingImage ? "Building…" : "Build Image") {
-                                                buildImage()
+                                            .onChange(of: containerImage) { _, _ in
+                                                imageExists = nil
+                                                buildError = nil
                                             }
-                                            .disabled(buildingImage || containerImage.trimmingCharacters(in: .whitespaces).isEmpty)
-                                            Button("Update") {
-                                                buildImage(noCache: true)
-                                            }
-                                            .disabled(buildingImage || imageExists != true || containerImage.trimmingCharacters(in: .whitespaces).isEmpty)
-                                            .help("Rebuild from scratch to pull the latest Claude Code")
+                                        Button(buildingImage ? "Building…" : "Build Image") {
+                                            buildImage()
                                         }
-                                        Text("OCI image with claude, node, and git installed. Build Image creates it from Canopy's built-in recipe (a few minutes on first build). Update rebuilds it from scratch to pull the latest Claude Code.")
+                                        .disabled(buildingImage || containerImage.trimmingCharacters(in: .whitespaces).isEmpty)
+                                        Button("Update") {
+                                            buildImage(noCache: true)
+                                        }
+                                        .disabled(buildingImage || imageExists != true || containerImage.trimmingCharacters(in: .whitespaces).isEmpty)
+                                        .help("Rebuild from scratch to pull the latest Claude Code")
+                                    }
+                                    Text("OCI image with claude, node, and git installed. Build Image creates it from Canopy's built-in recipe (a few minutes on first build). Update rebuilds it from scratch to pull the latest Claude Code.")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                    if containerImage.trimmingCharacters(in: .whitespaces).isEmpty {
+                                        Text("An image is required to start sandboxed sessions.")
                                             .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                        if containerImage.trimmingCharacters(in: .whitespaces).isEmpty {
-                                            Text("An image is required to start sandboxed sessions.")
-                                                .font(.caption)
-                                                .foregroundStyle(.red)
-                                        } else if buildingImage {
-                                            Text("Building image -- this can take a few minutes…")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        } else if let error = buildError {
-                                            Text("Build failed: \(error)")
-                                                .font(.caption)
-                                                .foregroundStyle(.red)
-                                                .lineLimit(6)
-                                        } else if imageExists == false {
-                                            Text("Image not found locally. Click Build Image to create it.")
+                                            .foregroundStyle(.red)
+                                    } else if buildingImage {
+                                        Text("Building image -- this can take a few minutes…")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else if let error = buildError {
+                                        Text("Build failed: \(error)")
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
+                                            .lineLimit(6)
+                                    } else if imageExists == false {
+                                        Text("Image not found locally. Click Build Image to create it.")
+                                            .font(.caption)
+                                            .foregroundStyle(.orange)
+                                    } else if imageExists == true {
+                                        Text("Image found locally.")
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                        if let created = imageCreated,
+                                           let staleness = ContainerImageBuilder.stalenessMessage(created: created, now: Date()) {
+                                            Text(staleness)
                                                 .font(.caption)
                                                 .foregroundStyle(.orange)
-                                        } else if imageExists == true {
-                                            Text("Image found locally.")
-                                                .font(.caption)
-                                                .foregroundStyle(.green)
-                                            if let created = imageCreated,
-                                               let staleness = ContainerImageBuilder.stalenessMessage(created: created, now: Date()) {
-                                                Text(staleness)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.orange)
-                                            }
                                         }
                                     }
-                                    // Re-check when the image NAME changes too,
-                                    // not just the backend -- otherwise the
-                                    // found/not-found status goes blank after
-                                    // editing the field.
-                                    .task(id: "\(sandboxBackend.rawValue)|\(containerImage)") { await refreshImageStatus() }
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Container flags")
-                                            .font(.subheadline)
-                                            .fontWeight(.medium)
-                                        TextField("e.g. --memory 8g --cpus 8", text: $containerFlags)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.system(size: 12, design: .monospaced))
-                                        Text("Additional flags passed to `container run`.")
-                                            .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                    }
+                                }
+                                // Re-check when the image NAME changes too,
+                                // not just the backend -- otherwise the
+                                // found/not-found status goes blank after
+                                // editing the field.
+                                .task(id: "\(sandboxBackend.rawValue)|\(containerImage)") { await refreshImageStatus() }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Container flags")
+                                        .font(.subheadline)
+                                        .fontWeight(.medium)
+                                    TextField("e.g. --memory 8g --cpus 8", text: $containerFlags)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12, design: .monospaced))
+                                    Text("Additional flags passed to `container run`.")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
                                 }
                             }
                         }
                         .padding(4)
                     } label: {
-                        Label("Claude Code", systemImage: "terminal")
+                        Label("Sandbox", systemImage: "lock.shield")
                     }
 
                     // Sessions section
@@ -256,7 +233,7 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                             Toggle("Notify when sessions need input", isOn: $notifyOnNeedsInput)
-                            Text("Show a notification when Claude blocks on a permission prompt. Also fires while Canopy is in front, since the blocked session is usually not the tab you are looking at. Needs a backend that runs Claude on the host: Off or Claude sandbox.")
+                            Text("Show a notification when an agent blocks on a permission prompt. Also fires while Canopy is in front, since the blocked session is usually not the tab you are looking at. For Claude, needs version 2.1.295 or later.")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
@@ -390,39 +367,105 @@ struct SettingsView: View {
                     }
                 }
             }
-            .task {
-                claudeVersion = await ClaudeVersionChecker.hostVersion()
-                versionChecked = true
-            }
+            buttons
+        }
+    }
 
-            Divider()
-                .padding(.vertical, 8)
-
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                if let saveError {
-                    Text(saveError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+    private var agentsTab: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            AgentPicker(
+                                selection: Binding(get: { defaultAgent }, set: { if let new = $0 { defaultAgent = new } }),
+                                choices: AgentChoice.all(
+                                    in: appState.agentEnvironment, sandbox: sandboxBackend, saved: defaultAgent))
+                            Text("For new sessions. A project or a session can use another.")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Toggle("Start the agent automatically in new sessions", isOn: $autoStartClaude)
+                        }
+                        .padding(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Label("New sessions", systemImage: "plus.rectangle")
+                    }
+                    ForEach(Agents.all, id: \.kind) { agent in
+                        GroupBox {
+                            agentRow(agent)
+                                .padding(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } label: {
+                            Text(agent.displayName)
+                        }
+                    }
                 }
-                Spacer()
-                Button("Save") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    // While a backend check is in flight the picker state is
-                    // stale; saving then would persist the old backend. An
-                    // empty image would generate a baffling `container run`
-                    // failure ("failed to pull image sh").
-                    .disabled(checkingSandbox
-                        || (sandboxBackend == .appleContainer
-                            && containerImage.trimmingCharacters(in: .whitespaces).isEmpty))
             }
+            .task {
+                if let path = await appState.loadAgentEnvironment().executables[.claude] {
+                    claudeVersion = await ClaudeVersionChecker.hostVersion(claudePath: path)
+                }
+            }
+            buttons
+        }
+    }
+
+    @ViewBuilder private func agentRow(_ agent: any AgentAdapter) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch appState.agentEnvironment {
+            case let environment? where environment.executables[agent.kind] != nil:
+                let path = environment.executables[agent.kind] ?? ""
+                Text(agent.kind == .claude ? [path, claudeVersion].compactMap { $0 }.joined(separator: "  ·  ") : path)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            case let environment? where environment.isInstalled(agent.kind):
+                Text("An alias or function of your shell").font(.caption).foregroundStyle(.secondary)
+            case let environment? where environment.isComplete:
+                Text("Not installed. To install it, run:").font(.caption).foregroundStyle(.secondary)
+                InstallHint(agent: agent.kind)
+            case .some:
+                Text("Your shell did not answer, so Canopy doesn't know where it is.").font(.caption).foregroundStyle(.secondary)
+            case nil:
+                Text("Looking for it…").font(.caption).foregroundStyle(.secondary)
+            }
+            TextField("Flags", text: $flags[agent.kind], prompt: Text(agent.kind == .claude ? "e.g. --model fable --verbose" : "No flags"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+                .accessibilityLabel("\(agent.displayName) flags")
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Divider()
+            .padding(.vertical, 8)
+
+        HStack {
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            if let saveError {
+                Text(saveError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            Spacer()
+            Button("Save") { save() }
+                .keyboardShortcut(.defaultAction)
+                // While a backend check is in flight the picker state is
+                // stale; saving then would persist the old backend. An
+                // empty image would generate a baffling `container run`
+                // failure ("failed to pull image sh").
+                .disabled(checkingSandbox
+                    || (sandboxBackend == .appleContainer
+                        && containerImage.trimmingCharacters(in: .whitespaces).isEmpty))
         }
     }
 
     private var previewCommand: String {
         sandboxBackend.claudeCommand(
-            claudeFlags: claudeFlags,
+            claudeFlags: flags[.claude],
             sbxFlags: sbxFlags,
             containerImage: containerImage,
             containerFlags: containerFlags,
@@ -495,7 +538,8 @@ struct SettingsView: View {
     private func save() {
         var settings = appState.settings
         settings.autoStartClaude = autoStartClaude
-        settings.claudeFlags = claudeFlags
+        settings.defaultAgent = defaultAgent
+        settings.agentFlags = flags.own
         settings.confirmBeforeClosing = confirmBeforeClosing
         settings.idePath = idePath
         settings.terminalPath = terminalPath
@@ -503,7 +547,7 @@ struct SettingsView: View {
         settings.notifyOnNeedsInput = notifyOnNeedsInput
         settings.disableAltScreen = disableAltScreen
         settings.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
-        settings.sandboxBackend = sandboxBackend
+        settings.sandboxChoice = sandboxChoice
         settings.sbxFlags = sbxFlags
         settings.containerImage = containerImage
         settings.containerFlags = containerFlags
@@ -514,11 +558,10 @@ struct SettingsView: View {
         // user believe their (possibly security-relevant) choice persisted.
         // Through appState's path, not the global default: otherwise a save
         // would escape an injected config dir and hit the real file.
-        guard settings.save(to: appState.settingsFilePath) else {
+        guard appState.saveSettings(settings) else {
             saveError = "Could not write \(appState.settingsFilePath)"
             return
         }
-        appState.settings = settings
         dismiss()
     }
 }

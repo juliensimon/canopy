@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 @testable import Canopy
 
 /// The host Claude Code CLI version shown in Settings (#43). Behavior changes
@@ -29,14 +30,12 @@ struct ClaudeVersionCheckerTests {
         #expect(ClaudeVersionChecker.parse("zsh: command not found: claude") == nil)
     }
 
-    /// Exercises the real CLI path end to end (repo convention, like
-    /// `imageExistsFalseForBogusImage`): on machines without claude the
-    /// login shell exits non-zero → nil; where it exists, the result must
-    /// be a clean semver token (parse is idempotent on its own output).
-    @Test func hostVersionReturnsNilOrSemver() async {
-        let version = await ClaudeVersionChecker.hostVersion()
-        if let version {
-            #expect(ClaudeVersionChecker.parse(version) == version)
-        }
+    @Test func hostVersionRunsClaude() async throws {
+        let path = NSTemporaryDirectory() + "canopy-claude-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try "#!/bin/sh\necho \"2.1.206 (Claude Code)\"\n".write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o755)
+        #expect(await ClaudeVersionChecker.hostVersion(claudePath: path) == "2.1.206")
+        #expect(await ClaudeVersionChecker.hostVersion(claudePath: "/nowhere/claude") == nil)
     }
 }
