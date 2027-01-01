@@ -193,6 +193,7 @@ struct StatusBar: View {
         }
         let workingCount = activities.filter { $0.1 == .working }.count
         let needsInputCount = activities.filter { $0.1 == .needsInput }.count
+        let failedCount = activities.filter { $0.1 == .failed }.count
         let totalCount = sessions.count
 
         HStack(spacing: 4) {
@@ -203,7 +204,7 @@ struct StatusBar: View {
             }
 
             if totalCount > 0 {
-                Text(Self.summaryText(working: workingCount, needsInput: needsInputCount, total: totalCount))
+                Text(Self.summaryText(working: workingCount, needsInput: needsInputCount, failed: failedCount, total: totalCount))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -215,19 +216,21 @@ struct StatusBar: View {
         case .working: return .green
         // A blocked session used to be counted and coloured as idle, which is
         // exactly backwards: it is the one that needs you.
-        case .needsInput, .failed: return .orange
+        case .needsInput: return .orange
+        case .failed: return .red
         case .idle, .justFinished: return .gray.opacity(0.4)
         }
     }
 
     /// "N need input" leads: with eight worktrees open, which one is blocked
     /// is the single most valuable thing the status bar can say.
-    static func summaryText(working: Int, needsInput: Int, total: Int) -> String {
+    static func summaryText(working: Int, needsInput: Int, failed: Int, total: Int) -> String {
         var parts: [String] = []
         if needsInput > 0 { parts.append("\(needsInput) need\(needsInput == 1 ? "s" : "") input") }
+        if failed > 0 { parts.append("\(failed) error\(failed == 1 ? "" : "s")") }
         if working > 0 { parts.append("\(working) working") }
 
-        let accounted = needsInput + working
+        let accounted = needsInput + failed + working
         if parts.isEmpty {
             return "\(total) session\(total == 1 ? "" : "s")"
         }

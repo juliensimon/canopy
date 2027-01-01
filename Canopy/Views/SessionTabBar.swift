@@ -124,6 +124,7 @@ struct SessionTab: View {
     let session: SessionInfo
     let isActive: Bool
     var activity: SessionActivity = .idle
+    var activityHelp: String?
     let onSelect: () -> Void
     let onClose: () -> Void
     var projectColor: Color = .gray
@@ -133,12 +134,14 @@ struct SessionTab: View {
     var body: some View {
         HStack(spacing: 6) {
             // Project color dot (replaces ActivityDot in tabs). A blocked
-            // session is tinted amber rather than the project colour --
-            // otherwise it looks identical to one that is working.
+            // session is tinted amber and a failed one red rather than the
+            // project colour -- otherwise they look identical to one that is
+            // working.
             Circle()
-                .fill(activity == .needsInput ? Color.orange : projectColor)
+                .fill(dotColor)
                 .opacity(activity == .idle ? 0.5 : 1.0)
                 .frame(width: 7, height: 7)
+                .help(activityHelp ?? activity.label)
 
             Text(session.name)
                 .font(.system(size: 11, weight: isActive ? .semibold : .regular))
@@ -173,6 +176,14 @@ struct SessionTab: View {
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
     }
+
+    private var dotColor: Color {
+        switch activity {
+        case .needsInput: return .orange
+        case .failed: return .red
+        case .idle, .working, .justFinished: return projectColor
+        }
+    }
 }
 
 /// Wrapper that observes TerminalSession for live activity updates in tabs.
@@ -199,6 +210,7 @@ struct LiveSessionTab: View {
             session: session,
             isActive: isActive,
             activity: terminalSession.activity,
+            activityHelp: terminalSession.activityDescription,
             onSelect: onSelect,
             onClose: onClose,
             projectColor: projectColor

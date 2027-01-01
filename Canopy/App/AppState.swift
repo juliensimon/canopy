@@ -217,6 +217,8 @@ final class AppState: ObservableObject {
         }
         let ts = TerminalSession(id: sessionInfo.id, workingDirectory: sessionInfo.workingDirectory, disableAltScreen: settings.disableAltScreen)
         ts.onActivityChange = { [weak self] sessionId, old, new in
+            // The status bar counts every session but only watches this object.
+            self?.objectWillChange.send()
             guard let kind = Self.notification(from: old, to: new) else { return }
             self?.notify(kind, for: sessionId)
         }

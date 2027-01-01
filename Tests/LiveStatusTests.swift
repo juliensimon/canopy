@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import AppKit
+import Combine
 import SwiftTerm
 @testable import Canopy
 
@@ -235,6 +236,32 @@ final class LiveStatusTests {
         output("answer")
         report("state=done")
         #expect(try await wait(15) { settled == 1 })
+    }
+
+    // MARK: - Status bar
+
+    @Test func summaryLeadsWithWhatNeedsYou() {
+        #expect(StatusBar.summaryText(working: 2, needsInput: 1, failed: 1, total: 5)
+            == "1 needs input, 1 error, 2 working, 1 idle")
+        #expect(StatusBar.summaryText(working: 0, needsInput: 0, failed: 2, total: 2) == "2 errors")
+        #expect(StatusBar.summaryText(working: 0, needsInput: 0, failed: 0, total: 3) == "3 sessions")
+    }
+
+    /// The status bar counts every session but watches only AppState. Without
+    /// a nudge it kept the old count until something unrelated changed.
+    @Test func anActivityChangeRedrawsWhatCountsSessions() {
+        let state = AppState(configDir: NSTemporaryDirectory() + "canopy-test-\(UUID().uuidString)")
+        state.settings.notifyOnNeedsInput = false
+        let info = SessionInfo(name: "s", workingDirectory: "/tmp/wt-bar")
+        state.sessions.append(info)
+        let terminal = state.terminalSession(for: info)
+        var redraws = 0
+        let watcher = state.objectWillChange.sink { redraws += 1 }
+        defer { watcher.cancel() }
+
+        _ = terminal.handleStatusPayload(Array("state=blocked".utf8)[...])
+
+        #expect(redraws == 1)
     }
 
     // MARK: - Visible content
