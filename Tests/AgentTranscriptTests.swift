@@ -94,6 +94,24 @@ struct AgentTranscriptTests {
         }
     }
 
+    /// The snapshot already has what the journal recorded before it, in its
+    /// final form. Reading that again would bring back what has changed since.
+    @Test func vibeDoesNotRepeatWhatItsSnapshotHas() async throws {
+        func record(_ sequence: Int, _ text: String) -> Data {
+            let entry = #"{"id":"\#(text)","type":"message","role":"user","content":[{"type":"text","text":"\#(text)"}]}"#
+            return Data((#"{"sequence":\#(sequence),"payload":{"kind":"projection_delta","delta":[{"op":"append_entry","entry":\#(entry)}]}}"# + "\n").utf8)
+        }
+        try await withAgentHome { home in
+            let sample = try AgentSample(.vibe, in: home)
+            let complete = try await sample.read()
+            let journal = sample.path + "/journal/0000000000000029.jsonl"
+            try sample.append(record(28, "before"), to: journal)
+            #expect(try await sample.read() == complete)
+            try sample.append(record(29, "after"), to: journal)
+            #expect(texts(try await sample.read(), .user).last == "after")
+        }
+    }
+
     /// In Pi you can go back and ask something else. What was left behind stays
     /// in the file.
     @Test func piLeavesOutAbandonedBranches() async throws {
