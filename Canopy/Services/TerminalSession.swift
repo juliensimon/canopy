@@ -249,8 +249,9 @@ final class TerminalSession: ObservableObject {
 
     /// Returns the full session output as plain text with ANSI escape codes stripped.
     func getFullText() -> String {
-        guard let text = String(data: rawOutput, encoding: .utf8) else { return "" }
-        return Self.stripAnsiEscapes(text)
+        // Repairs what is not UTF-8 instead of giving up: the cut at the
+        // maximum size can fall inside a character.
+        Self.stripAnsiEscapes(String(decoding: rawOutput, as: UTF8.self))
     }
 
     /// Strips ANSI escape sequences, OSC sequences, and control characters from terminal output.
@@ -648,6 +649,50 @@ class WatchableTerminalView: LocalProcessTerminalView {
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         if data.contains(0x0D) { onReturnPressed?() }
         super.send(source: source, data: data)
+    }
+
+    /// Replaced in tests.
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var pasteboard = NSPasteboard.general
+
+    /// The program decides where a link goes, whatever its text says. Web and
+    /// mail links open. Files are only shown in Finder, because opening one
+    /// could start a program. Anything else does nothing.
+    override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        let url = URL(string: link)
+        switch url?.scheme?.lowercased() {
+        case "http", "https", "mailto": url.map(openURL)
+        case "file": url.flatMap { Self.existingFile($0.path) }.map(revealFile)
+        default: Self.existingFile(link).map(revealFile)
+        }
+    }
+
+    /// The file at an absolute path, which may end in a line and column.
+    private static func existingFile(_ path: String) -> URL? {
+        let path = (path as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { return nil }
+        return [path, path.replacing(#/:\d+(:\d+)?$/#, with: "")]
+            .first { FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Pasted text can hold the code that ends a paste, and what follows would
+    /// then count as typed. So no control characters, except tab and newline.
+    override func paste(_ sender: Any) {
+        let text = Self.pasteable(pasteboard.string(forType: .string) ?? "")
+        unmarkText()
+        guard getTerminal().bracketedPasteMode else {
+            return insertText(text, replacementRange: NSRange(location: 0, length: 0))
+        }
+        send(txt: "\u{1b}[200~" + text + "\u{1b}[201~")
+    }
+
+    nonisolated static func pasteable(_ text: String) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return String(String.UnicodeScalarView(lines.unicodeScalars.filter {
+            $0 == "\t" || $0 == "\n" || $0.properties.generalCategory != .control
+        }))
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {

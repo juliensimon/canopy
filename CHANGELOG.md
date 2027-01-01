@@ -52,7 +52,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on that command until the tab was closed, which froze the git status or the
   session's conversation id.
 
+- **Find in terminal**: searching no longer crashes on some Turkish letters.
+  Previous goes back instead of forward, Shift-Return too. The list, the counter
+  and the highlight are always on the same match, while the agent writes as well,
+  and closing the search removes the highlight. Text the terminal has let go of
+  is still found, and marked as such.
+- Search, Show Transcript and Copy no longer come back empty once a session has
+  printed more than 500 KB, or a byte that is not text.
+
 ### Security
+- Links in the terminal open only if they are web or mail links. A link to a
+  file shows it in Finder instead of opening it, and other links do nothing.
+- Control characters are removed from what you paste, except tabs and line
+  breaks, so pasted text stays pasted text.
 - Programs in the terminal can no longer read the clipboard. Showing a file was
   enough to ask for it. They can still write to it, which is how Claude Code
   copies.
