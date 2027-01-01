@@ -274,6 +274,18 @@ struct AgentReconciliationTests {
         #expect(state.sessions[0].agentSessionId == later)
     }
 
+    /// Claude in the same folder but another terminal, while this tab shows a
+    /// shell or a Claude that has not reported yet.
+    @Test(arguments: [TerminalForeground.program(4343), .shell])
+    func leavesAClaudeThatIsNotInFrontOfItsTerminal(_ inFront: TerminalForeground) throws {
+        let state = makeState()
+        let known = UUID().uuidString
+        let session = addSession(to: state, dir: "/tmp/wt-beside", agentSessionId: known)
+        try #require(state.terminalSessions[session.id]).foreground = { inFront }
+        state.adoptClaudeIdentities([agent(cwd: "/tmp/wt-beside", startedAt: Date().addingTimeInterval(60), pid: 4242)])
+        #expect(state.sessions[0].agentSessionId == known)
+    }
+
     /// In a container the numbers are its own, and can be any.
     @Test func aContainersProcessIsNotTheOneInFront() throws {
         let state = makeState()
