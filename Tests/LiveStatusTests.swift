@@ -393,12 +393,14 @@ final class LiveStatusTests {
     /// Records what the terminal sends back to the program.
     private final class SentText: NSObject, TerminalViewDelegate {
         var text = ""
+        var copied: [String] = []
+        func clipboardRead(source: TerminalView) -> Data? { Data("secret".utf8) }
         func send(source: TerminalView, data: ArraySlice<UInt8>) { text += String(decoding: data, as: UTF8.self) }
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
         func scrolled(source: TerminalView, position: Double) {}
-        func clipboardCopy(source: TerminalView, content: Data) {}
+        func clipboardCopy(source: TerminalView, content: Data) { copied.append(String(decoding: content, as: UTF8.self)) }
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     }
 
@@ -416,6 +418,31 @@ final class LiveStatusTests {
         view.feed(text: "\u{1b}]7501;?\u{1b}\\\u{1b}[c")
 
         #expect(sent.text.hasPrefix("\u{1b}]7501;?\u{1b}\\\u{1b}["))
+    }
+
+    /// Any program can ask a terminal for the clipboard, and a file being
+    /// printed counts as one. The clipboard holds passwords; nobody is asked.
+    @Test func programsCannotReadTheClipboard() {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        let sent = SentText()
+        view.terminalDelegate = sent
+        TerminalSession.refuseClipboardReads(on: view)
+
+        view.feed(text: "\u{1b}]52;c;?\u{07}\u{1b}]52;;?\u{1b}\\")
+        #expect(sent.text == "")
+        #expect(sent.copied.isEmpty)
+    }
+
+    /// Claude Code copies this way, so writing has to keep working.
+    @Test func programsCanStillCopy() {
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        let sent = SentText()
+        view.terminalDelegate = sent
+        TerminalSession.refuseClipboardReads(on: view)
+
+        view.feed(text: "\u{1b}]52;c;\(Data("héllo".utf8).base64EncodedString())\u{07}")
+        view.feed(text: "\u{1b}]52;c;not base64!\u{07}")
+        #expect(sent.copied == ["héllo"])
     }
 
     /// A shell that inherits Canopy's open files keeps them open for as long

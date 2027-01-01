@@ -136,6 +136,7 @@ final class TerminalSession: ObservableObject {
         Self.installStatusHandler(on: view.getTerminal()) { [weak self] payload in
             self?.handleStatusPayload(payload)
         }
+        Self.refuseClipboardReads(on: view)
 
         self.terminalView = view
         self.isRunning = true
@@ -369,6 +370,18 @@ final class TerminalSession: ObservableObject {
         justFinishedTimer?.cancel()
         setActivity(SessionActivity(status))
         if status?.state == .done { startJustFinishedTimer() }
+    }
+
+    /// Lets programs write the clipboard, which is how Claude Code copies, but
+    /// not read it. SwiftTerm answers a read with whatever is on it, passwords
+    /// included, and a file printed with `cat` is enough to ask.
+    static func refuseClipboardReads(on view: TerminalView) {
+        view.getTerminal().registerOscHandler(code: 52) { [weak view] payload in
+            guard let view, let separator = payload.firstIndex(of: UInt8(ascii: ";")),
+                  let content = Data(base64Encoded: Data(payload[payload.index(after: separator)...]))
+            else { return }
+            view.terminalDelegate?.clipboardCopy(source: view, content: content)
+        }
     }
 
     /// Tooltip text. Says so when the activity is only a guess.
