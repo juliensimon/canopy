@@ -33,8 +33,11 @@ jobs:
       - name: Build
         run: swift build -c release
 
+      # One after another: many tests wait for a real `git` while holding one of
+      # Swift's few threads, and these machines have three. Tests with a time
+      # limit then got no turn for 30 seconds and failed.
       - name: Test with coverage
-        run: swift test --enable-code-coverage
+        run: swift test --enable-code-coverage --no-parallel
 
       - name: Export coverage to lcov
         run: |

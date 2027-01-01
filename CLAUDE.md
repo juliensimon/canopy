@@ -38,6 +38,8 @@ Tests/                      — Swift Testing suites (@Suite/@Test), NOT XCTest
   `Tests/FakeModelServer.swift`. Off by default: the normal suite does not run it. Use it after an agent's update
 - `CANOPY_MONKEY=40 [CANOPY_SEED=33] [CANOPY_MONKEY_WINDOW=1] swift test --filter AgentMonkeyTests` does things at
   random to tabs with five stand-in agents. Off by default. Use it after changes to tabs, launching or conversations
+- GitHub runs the suite with `--no-parallel` (three cores). To see here what a machine with few cores does:
+  `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test`
 - TDD: write tests first, run `swift test` at each step
 
 ## Key Patterns
