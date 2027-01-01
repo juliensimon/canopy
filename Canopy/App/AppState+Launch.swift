@@ -129,7 +129,7 @@ extension AppState {
         }
 
         let backend = sandboxBackend(for: session)
-        if backend != .off, agent.kind != .claude {
+        guard backend.supports(agent.kind) else {
             return .refuse("\(agent.displayName) can't run in this sandbox yet (\(backend.displayName)). Only Claude can. Open the folder again with the sandbox off, or with Claude.")
         }
         if backend == .appleContainer,
@@ -261,6 +261,11 @@ extension AppState {
             }
         }
         return flags
+    }
+
+    /// As shown to the user, for any agent.
+    func effectiveFlags(for session: SessionInfo) -> String {
+        session.agent == .claude ? effectiveClaudeFlags(for: session) : agentFlags(for: session)
     }
 
     func claudeCommand(for session: SessionInfo) -> String {

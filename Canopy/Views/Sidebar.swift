@@ -449,7 +449,7 @@ struct Sidebar: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            Text("Start your first parallel Claude session")
+            Text("Start your first session")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -524,7 +524,7 @@ struct SidebarSessionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ActivityDot(activity: activity, projectColor: projectColor, help: activityHelp)
+            ActivityDot(activity: activity, projectColor: projectColor, help: "\(session.agentName): \(activityHelp ?? activity.label)")
                 .frame(width: 10)
 
             VStack(alignment: .leading, spacing: 2) {

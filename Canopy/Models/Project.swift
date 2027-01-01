@@ -168,14 +168,12 @@ struct Project: Identifiable, Codable {
 /// wanted to change one setting.
 struct ClaudeOverrideDefaults {
     let autoStartClaude: Bool
-    let claudeFlags: String
     let sandboxChoice: SandboxChoice
     var sandboxBackend: SandboxBackend { sandboxChoice.backend ?? .off }
     let sbxFlags: String
 
     init(project: Project?, settings: CanopySettings) {
         autoStartClaude = project?.autoStartClaude ?? settings.autoStartClaude
-        claudeFlags = project?.claudeFlags ?? settings.claudeFlags
         sandboxChoice = project?.sandboxChoice ?? settings.sandboxChoice
         sbxFlags = project?.sbxFlags ?? settings.sbxFlags
     }

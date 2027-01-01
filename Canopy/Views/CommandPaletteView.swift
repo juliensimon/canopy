@@ -28,10 +28,10 @@ struct CommandPaletteItem: Identifiable {
         for session in state.orderedSessions {
             let projectName = state.projects.first { $0.id == session.projectId }?.name ?? ""
             let branch = session.branchName ?? ""
-            let subtitle = branch.isEmpty ? session.workingDirectory : "\(branch) — \(session.workingDirectory)"
+            let place = branch.isEmpty ? session.workingDirectory : "\(branch) — \(session.workingDirectory)"
             let bufferText = state.terminalSessions[session.id]?.getFullText() ?? ""
             items.append(CommandPaletteItem(
-                kind: .session, title: session.name, subtitle: subtitle,
+                kind: .session, title: session.name, subtitle: "\(session.agentName) · \(place)",
                 keywords: "\(projectName) \(branch) \(bufferText)",
                 icon: "terminal", action: { state.selectSession(session.id) }
             ))

@@ -18,13 +18,14 @@ struct SessionInfoSheet: View {
                 infoRow("Name", session.name)
                 copiableRow("Working Directory", session.workingDirectory)
                 infoRow("Created", session.createdAt.formatted(date: .abbreviated, time: .shortened))
+                infoRow("Agent", session.agentName)
                 infoRow("Type", session.isWorktreeSession ? "Worktree" : "Plain")
                 // How this session is actually isolated. Both of these are
                 // per-session overridable and were invisible once the session
                 // was running, so a tab could be less sandboxed than the user
                 // believed with no way to check.
                 infoRow("Sandbox", appState.currentSandbox(for: session).displayName)
-                infoRow("Claude Flags", flagsDescription)
+                infoRow("\(session.agentName) flags", flagsDescription)
 
                 if let branch = session.branchName {
                     copiableRow("Branch", branch)
@@ -32,8 +33,8 @@ struct SessionInfoSheet: View {
                 if let wtPath = session.worktreePath {
                     copiableRow("Worktree Path", wtPath)
                 }
-                if let claudeId = session.agentSessionId {
-                    copiableRow("Claude Session", claudeId)
+                if let id = session.agentSessionId {
+                    copiableRow("\(session.agentName) conversation", id)
                 }
                 if let usage {
                     Divider()
@@ -74,7 +75,7 @@ struct SessionInfoSheet: View {
     /// Blank flags are a real, deliberate state (a session may set "" to mean
     /// "no flags"), and an empty row reads as a rendering bug.
     private var flagsDescription: String {
-        let flags = appState.effectiveClaudeFlags(for: session)
+        let flags = appState.effectiveFlags(for: session)
             .trimmingCharacters(in: .whitespaces)
         return flags.isEmpty ? "None" : flags
     }

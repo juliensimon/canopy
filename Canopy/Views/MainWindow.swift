@@ -396,7 +396,7 @@ private struct FirstLaunchView: View {
                 Text("Canopy")
                     .font(.largeTitle)
                     .fontWeight(.bold)
-                Text("Run multiple Claude Code sessions in parallel,\neach on its own git branch.")
+                Text("Run coding agents in parallel,\neach on its own git branch.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -405,7 +405,7 @@ private struct FirstLaunchView: View {
             VStack(spacing: 6) {
                 workflowStep(icon: "🗂", title: "Add a project", detail: "Point to any git repo", dimmed: false)
                 workflowStep(icon: "🌿", title: "Create a worktree", detail: "Isolated branch, own directory", dimmed: true)
-                workflowStep(icon: "⚡", title: "Claude starts automatically", detail: "Run parallel tasks without conflicts", dimmed: true)
+                workflowStep(icon: "⚡", title: "Your agent starts automatically", detail: "Run parallel tasks without conflicts", dimmed: true)
             }
             .padding(.vertical, 4)
 

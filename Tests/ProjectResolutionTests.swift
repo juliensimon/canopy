@@ -235,7 +235,7 @@ struct ProjectResolutionTests {
     // MARK: - Override Sheet Seeding
 
     @Test func overrideDefaultsSeedFromGlobalsWhenProjectHasNoOverrides() {
-        // Enabling "Override global Claude settings" must start from the
+        // Enabling "Override global settings" must start from the
         // EFFECTIVE values. Seeding autoStart=false / flags="" used to write
         // unintended overrides that silently disabled claude auto-start when
         // the user only wanted to change the sandbox backend.
@@ -248,7 +248,6 @@ struct ProjectResolutionTests {
 
         let seeds = ClaudeOverrideDefaults(project: project, settings: settings)
         #expect(seeds.autoStartClaude == true)
-        #expect(seeds.claudeFlags == "--permission-mode auto")
         #expect(seeds.sandboxBackend == .dockerSbx)
         #expect(seeds.sbxFlags == "--memory 8g")
     }
@@ -265,7 +264,6 @@ struct ProjectResolutionTests {
 
         let seeds = ClaudeOverrideDefaults(project: project, settings: settings)
         #expect(seeds.autoStartClaude == false)
-        #expect(seeds.claudeFlags == "--model haiku")
         #expect(seeds.sandboxBackend == .appleContainer)
     }
 
@@ -276,7 +274,6 @@ struct ProjectResolutionTests {
 
         let seeds = ClaudeOverrideDefaults(project: nil, settings: settings)
         #expect(seeds.autoStartClaude == false)
-        #expect(seeds.claudeFlags == "--verbose")
         #expect(seeds.sandboxBackend == .off)
     }
 

@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent is waiting for, such as "Needs permission: approve Bash: npm test", and
   the notification says the same. A turn that ends in an error now turns the dot
   red instead of looking finished. Needs Claude Code 2.1.295 or later.
+- **Choose the agent**: a session can run Claude Code, Codex, Vibe, Pi or
+  OpenCode. Settings has an Agents tab for the default and for each agent's
+  flags; a project or a session can use another, and the arrow next to Open
+  opens an existing worktree with the one you pick. An agent that is not
+  installed is shown with the command that installs it. For now only Claude Code
+  runs in a sandbox, and Canopy says so instead of starting another without one.
 - **Usage**, in place of Activity: the tokens of Claude Code, Codex, Vibe, Pi
   and OpenCode, by agent and by model, for the last 7 days, the last 12 weeks or
   all time. Counts are kept when an agent deletes an old conversation.

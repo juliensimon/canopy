@@ -720,17 +720,22 @@ final class AppState: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.message = "Choose working directory for the new session"
         panel.prompt = "Open"
+        let choice = PanelAgentChoice(settings.defaultAgent)
+        panel.accessoryView = NSHostingView(rootView: PanelAgentPicker(
+            choice: choice,
+            choices: AgentChoice.all(in: agentEnvironment, sandbox: settings.sandboxBackend, saved: settings.defaultAgent)))
+        panel.isAccessoryViewDisclosed = true
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                self?.createSession(directory: url.path)
+                self?.createSession(directory: url.path, agent: choice.agent)
             }
         }
     }
 
     /// Creates a plain session in the given directory.
     /// Auto-names tabs as "reponame-branchname" when inside a git repo.
-    func createSession(name: String? = nil, directory: String? = nil, projectId: UUID? = nil) {
+    func createSession(name: String? = nil, directory: String? = nil, projectId: UUID? = nil, agent: AgentKind? = nil) {
         let workDir = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
         let index = sessions.count + 1
 
@@ -744,7 +749,7 @@ final class AppState: ObservableObject {
         let project = projects.first { $0.id == projectId }
         let session = SessionInfo(
             name: finalName, workingDirectory: workDir, projectId: project?.id,
-            agent: project?.agent ?? settings.defaultAgent)
+            agent: agent ?? project?.agent ?? settings.defaultAgent)
         withAnimation(.easeOut(duration: 0.25)) {
             if tabSortMode == .manual {
                 sessions.append(session)
@@ -1251,6 +1256,7 @@ struct SessionInfo: Identifiable, Codable {
     /// The agent this session runs. Chosen when it is created, so a change of
     /// default never turns an existing tab into another agent.
     var agent: AgentKind
+    var agentName: String { agent.displayName }
 
     /// The agent's own id for the conversation this tab is on. When it still
     /// exists, the next launch resumes it.

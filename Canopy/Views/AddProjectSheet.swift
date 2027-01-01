@@ -12,9 +12,12 @@ struct AddProjectSheet: View {
     @State private var filesToCopy = ".env, .env.local"
     @State private var symlinkPaths = ""
     @State private var setupCommands = ""
-    @State private var overrideClaude = false
+    @State private var overridesGlobal = false
     @State private var autoStartClaude: Bool
-    @State private var claudeFlags: String
+    /// Nil follows the default agent.
+    @State private var agent: AgentKind?
+    private var effectiveAgent: AgentKind { agent ?? globalSettings.defaultAgent }
+    @State private var flags: FlagEdits
     @State private var sandboxChoice: SandboxChoice
     private var sandboxBackend: SandboxBackend {
         get { sandboxChoice.backend ?? .off }
@@ -32,7 +35,7 @@ struct AddProjectSheet: View {
         self.globalSettings = settings
         let seeds = ClaudeOverrideDefaults(project: nil, settings: settings)
         self._autoStartClaude = State(initialValue: seeds.autoStartClaude)
-        self._claudeFlags = State(initialValue: seeds.claudeFlags)
+        self._flags = State(initialValue: FlagEdits(own: [:], inherited: settings.agentFlags))
         self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
     }
@@ -148,24 +151,36 @@ struct AddProjectSheet: View {
 
                     Divider()
 
-                    // Claude Code overrides
-                    Text("Claude Code")
+                    Text("Sessions")
                         .font(.subheadline)
                         .fontWeight(.medium)
                         .foregroundStyle(.secondary)
 
-                    Toggle("Override global Claude settings for this project", isOn: $overrideClaude)
+                    AgentPicker(
+                        selection: $agent,
+                        choices: AgentChoice.all(
+                            in: appState.agentEnvironment, sandbox: effectiveSandbox, saved: effectiveAgent),
+                        inherited: globalSettings.defaultAgent)
+                        .font(.subheadline)
+                        .task { await appState.loadAgentEnvironment() }
+                    if let warning = SandboxBackendUI.warning(for: effectiveAgent, in: effectiveSandbox) {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    Toggle("Override global settings for this project", isOn: $overridesGlobal)
                         .font(.subheadline)
 
-                    if overrideClaude {
-                        Toggle("Auto-start Claude Code", isOn: $autoStartClaude)
+                    if overridesGlobal {
+                        Toggle("Start the agent automatically", isOn: $autoStartClaude)
                             .font(.subheadline)
                             .padding(.leading, 16)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("CLI flags")
+                            Text("\(effectiveAgent.displayName) flags")
                                 .font(.subheadline)
-                            TextField("e.g. --model sonnet", text: $claudeFlags)
+                            TextField(effectiveAgent == .claude ? "e.g. --model sonnet" : "No flags", text: $flags[effectiveAgent])
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12, design: .monospaced))
                         }
@@ -191,14 +206,14 @@ struct AddProjectSheet: View {
                                 }
                             }
                         )) {
-                            SandboxBackendUI.choices(saved: sandboxChoice)
+                            SandboxBackendUI.choices(saved: sandboxChoice, agent: effectiveAgent)
                         }
                             .font(.subheadline)
                             .padding(.leading, 16)
                             .disabled(checkingSandbox)
                         // Same caveats as Settings: a security choice should
                         // explain itself wherever it is offered.
-                        Text(SandboxBackendUI.description(for: sandboxChoice))
+                        Text(SandboxBackendUI.description(for: sandboxChoice, agent: effectiveAgent))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 16)
@@ -261,6 +276,10 @@ struct AddProjectSheet: View {
         .frame(minHeight: 400, idealHeight: 520)
     }
 
+    private var effectiveSandbox: SandboxBackend {
+        (overridesGlobal ? sandboxChoice : globalSettings.sandboxChoice).backend ?? .off
+    }
+
     private func browseForRepo() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -306,15 +325,16 @@ struct AddProjectSheet: View {
             filesToCopy: parseCommaSeparated(filesToCopy),
             symlinkPaths: parseCommaSeparated(symlinkPaths),
             setupCommands: parseCommaSeparated(setupCommands),
-            autoStartClaude: overrideClaude ? autoStartClaude : nil,
-            claudeFlags: overrideClaude ? claudeFlags : nil,
-            sbxFlags: overrideClaude ? sbxFlags : nil,
+            autoStartClaude: overridesGlobal ? autoStartClaude : nil,
+            sbxFlags: overridesGlobal ? sbxFlags : nil,
             // Blank image/flags mean "inherit global", so store nil rather than
             // letting an empty string override a configured global value.
-            containerImage: overrideClaude ? nilIfBlank(containerImage) : nil,
-            containerFlags: overrideClaude ? nilIfBlank(containerFlags) : nil
+            containerImage: overridesGlobal ? nilIfBlank(containerImage) : nil,
+            containerFlags: overridesGlobal ? nilIfBlank(containerFlags) : nil
         )
-        project.sandboxChoice = overrideClaude ? sandboxChoice : nil
+        project.agent = agent
+        project.agentFlags = overridesGlobal ? flags.saved(for: effectiveAgent) : [:]
+        project.sandboxChoice = overridesGlobal ? sandboxChoice : nil
         project.colorIndex = selectedColorIndex
         appState.addProject(project)
         dismiss()

@@ -15,7 +15,7 @@ struct HelpView: View {
                         Text("Canopy")
                             .font(.title)
                             .fontWeight(.bold)
-                        Text("Parallel Claude Code sessions with git worktrees")
+                        Text("Coding agents in parallel, each in its own git worktree")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -37,7 +37,7 @@ struct HelpView: View {
                         steps: [
                             "Add your project (⌘⇧P) — point to a git repo",
                             "Create a worktree session (⌘⇧T) — pick a base branch, name your feature branch",
-                            "Canopy creates the worktree, copies .env files, and launches Claude",
+                            "Canopy creates the worktree, copies .env files, and launches the agent",
                         ]
                     )
                     workflow(
@@ -52,7 +52,7 @@ struct HelpView: View {
                         "Run parallel tasks",
                         steps: [
                             "Create multiple worktree sessions from the same project",
-                            "Each session gets its own branch and Claude instance",
+                            "Each session gets its own branch and agent",
                             "Switch between them using the tab bar or sidebar",
                             "Activity dots show which sessions are working, and which are blocked waiting on you",
                         ]
@@ -84,19 +84,21 @@ struct HelpView: View {
                     concept("Project",
                             "A git repository you work with. Stores config for worktree setup: which .env files to copy, what to symlink, setup commands to run.")
                     concept("Worktree Session",
-                            "A terminal running Claude Code in a git worktree — an isolated checkout with its own branch. Changes in one worktree don't affect others.")
+                            "A terminal running a coding agent in a git worktree — an isolated checkout with its own branch. Changes in one worktree don't affect others.")
                     concept("Plain Session",
                             "A terminal in any directory, not tied to a project or worktree. Good for one-off tasks.")
                     concept("Activity Dot",
                             "Green pulsing = working. Amber with a raised hand = blocked waiting on you, usually a permission prompt. Blue check = just finished. Gray = idle. The amber state comes from Claude Code itself, so it needs a backend that runs Claude on the host (Off or Claude sandbox); otherwise the dot falls back to output-versus-silence.")
-                    concept("Auto-start Claude",
-                            "When enabled in Settings, new sessions automatically run `claude` with your configured flags. Per-project overrides available.")
+                    concept("Agents",
+                            "A session runs Claude, Codex, Vibe, Pi or OpenCode. Choose the default in Settings → Agents, another one per project, or per session in the New Worktree Session sheet. To open an existing worktree with another agent, use the arrow next to Open. Canopy does not install agents: one that is missing is shown with the command that installs it.")
+                    concept("Starting the Agent",
+                            "New sessions start their agent with its configured flags. Turn this off in Settings → Agents, or per project, to get only a shell.")
                     concept("Session Resume",
-                            "Canopy assigns each session its own Claude conversation ID at launch (--session-id) and resumes that exact one afterwards (--resume), so a tab stays bound to its own conversation. Opening a worktree that already has history adopts the most recent conversation instead.")
-                    concept("Per-Session Claude Flags",
-                            "The New Worktree Session sheet has a Claude Flags field. Any `claude` flag works — --model, --effort, --permission-mode. It overrides the project and global flags for that session only, so you can run one branch on a different model without touching its siblings. Leave it empty to inherit.")
+                            "A tab stays on its own conversation. Canopy gives a new one its ID where the agent allows that, follows it when you start another with /clear or /new, and resumes that exact one afterwards. Opening a worktree that already has history adopts the most recent conversation instead.")
+                    concept("Per-Session Flags",
+                            "The New Worktree Session sheet has a flags field for the chosen agent. Any flag of its command works, such as --model, --effort or --permission-mode for Claude. It overrides the project and global flags for that session only, so you can run one branch on a different model without touching its siblings. Leave it empty to inherit.")
                     concept("Session Info",
-                            "Right-click a session for Session Info: working directory, branch, token counts, and — so you can check rather than assume — which sandbox it resolved to and the exact Claude flags it launched with.")
+                            "Right-click a session for Session Info: working directory, branch, token counts, and — so you can check rather than assume — which agent and sandbox it runs in, and the exact flags it launched with.")
                     concept("Status Bar Session State",
                             "The status bar names the active session's Claude run: the model that produced its last turn, the reasoning effort, and how much context that turn had to read (for example opus-5 · xhigh · 402.3K). Hover for the exact token count and the full model ID. It is an absolute count rather than a percentage, because a 200k and a 1M context session look the same in the transcript and a percentage would be wrong for one of them. Model and effort follow the last completed turn, so /model and /effort show up on the next turn rather than immediately. After /clear the segment resets on its own.")
                     concept("Transcript Attribution",
