@@ -431,6 +431,20 @@ private final class Monkey {
             }
         }
         for _ in 0..<60 where !strays().isEmpty { try await Task.sleep(for: .milliseconds(100)); clock.beat(action) }
+        // Asked within a second of leaving a conversation, Pi is followed one
+        // turn later. So one more turn has to do it.
+        let late = details.keys.compactMap { id in state.sessions.contains { $0.id == id && $0.agent == .pi } ? state.terminalSessions[id] : nil }
+        if !late.isEmpty {
+            notes["Pi tabs asked once more", default: 0] += late.count
+            try await Task.sleep(for: .milliseconds(1200))
+            for terminal in late { terminal.sendCommand("hello") }
+            try await Task.sleep(for: .milliseconds(600))
+            for _ in 0..<60 where !strays().isEmpty || late.contains(where: { [.working, .blocked].contains($0.agentStatus?.state) }) {
+                for terminal in late where terminal.agentStatus?.state == .blocked { terminal.send(text: "\r"); terminal.noteReturnPressed() }
+                try await Task.sleep(for: .milliseconds(100))
+                clock.beat(action)
+            }
+        }
         for stray in strays() { broken(stray) }
         for detail in details.values { print("MONKEY DETAIL \(detail)") }
     }
