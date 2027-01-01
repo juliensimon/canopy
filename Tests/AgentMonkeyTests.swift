@@ -420,7 +420,7 @@ private final class Monkey {
                       terminal.agentInFront == agent.reportedName, case .program(let group) = terminal.foreground(),
                       let now = last[group], now.event != "left", !now.id.isEmpty, session.agentSessionId?.lowercased() != now.id,
                       // Nothing is looked up in the middle of a turn, and a junk report can leave a tab there.
-                      terminal.agentStatus?.state != .working,
+                      ![.working, .blocked].contains(terminal.agentStatus?.state),
                       !state.isHeld(now.id, besides: session.id) else { return nil }
                 // These two say nothing themselves. With another in the same
                 // folder nobody can tell which is this tab's.
