@@ -52,20 +52,22 @@ protocol AgentAdapter: Sendable {
     func ownFiles(in environment: AgentEnvironment) -> AgentFiles
     /// What it needs to run inside Canopy's sandbox.
     /// - Parameter folders: those it works in, which it need not ask about.
-    func confinement(flags: String, folders: [String], temporary: String) -> Confinement
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement
 }
 
-struct AgentFiles: Equatable, Sendable {
+struct AgentFiles: Sendable {
     /// Where it keeps conversations, logs and the like.
     var state: [String]
     var statePrefixes: [String] = []
-    /// In there, what makes it run programs or changes what it may do. The
-    /// person's next session, perhaps without a sandbox, would obey it.
+    /// In there, programs, what makes it run programs, and what changes what it
+    /// may do. Another session, perhaps without a sandbox, would obey it.
     var protected: [String]
     /// Its sign-in, which the other agents must not read.
     var credentials: [String]
-    /// A folder among `protected` that it will not start without.
+    /// Folders among `protected` that it will not start without, and a file
+    /// with what it would write in there itself.
     var needed: [String] = []
+    var neededFile: (path: String, text: String)?
 }
 
 enum Confinement: Equatable, Sendable {
@@ -90,8 +92,15 @@ extension AgentAdapter {
 
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
 
-    func confinement(flags: String, folders: [String], temporary: String) -> Confinement {
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
         .run(flags: flags, environment: [:])
+    }
+
+    /// A sign-in that can also name a command to run. It is written only to
+    /// renew it, which one with a plain key never needs.
+    func unlessRenewed(_ signIn: String) -> [String] {
+        let text = (try? String(contentsOfFile: signIn, encoding: .utf8)) ?? ""
+        return text.contains("\"oauth\"") ? [] : [signIn]
     }
 
     /// The first of these in the flags, `--name value` or `--name=value`.

@@ -213,7 +213,11 @@ struct RealAgentTests {
         let id = try #require(first.sessions.first?.id)
         var tab = try await Tab(first, id, variables)
         try await start(tab)
+        let before = Date()
         try await ask(tab, "first question alpha", setup, work)
+        // The model answers at once. An agent that waits for something the
+        // sandbox refuses does so for each command.
+        #expect(Date().timeIntervalSince(before) < 12)
         try await tab.wait("first conversation known") { tab.conversation != nil }
         #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
         let alpha = try #require(tab.conversation)

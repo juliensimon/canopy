@@ -56,7 +56,7 @@ struct SandboxLaunchTests {
             case .codex: #"TMPDIR='\#(temporary)' codex --no-daemon -c 'sandbox_mode="danger-full-access"' -c 'projects={"\#(ground.work)"={trust_level="trusted"}}' --x"#
             case .vibe: "TMPDIR='\(temporary)' vibe --x --session-id \(low)"
             case .pi: "TMPDIR='\(temporary)' pi --x --session-id \(low)"
-            default: "TMPDIR='\(temporary)' opencode --standalone --x --session ses_\(low.filter { $0 != "-" }.prefix(26))"
+            default: "OPENCODE_PTY_SOCKET_DIR='\(temporary)' TMPDIR='\(temporary)' XDG_CACHE_HOME='\(ground.home)/Library/Caches/com.canopy.app/sandbox' opencode --standalone --x --session ses_\(low.filter { $0 != "-" }.prefix(26))"
             }
             #expect(command(state.launchPlan(for: session)) == """
                 /usr/bin/sandbox-exec -D TTY="$(tty)" -f '\(ground.home)/.config/canopy/v2/sandbox/\(low)/profile.sb' \
@@ -212,6 +212,90 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// Agents keep programs among their files, and files that a session outside
+    /// the sandbox runs. Codex is even installed there.
+    @Test(arguments: [
+        (AgentKind.claude, ".claude", [
+            "shell-snapshots/a.sh", "session-env/a/b.sh", "local/claude", "chrome/chrome-native-host", "jobs/a/state.json",
+            "daemon/roster.json", "remote-settings.json", "rules/a.md", "workflows/a.js", "scheduled-tasks/a/SKILL.md",
+        ]),
+        (.codex, ".codex", [
+            "packages/standalone/codex", "shell_snapshots/a.sh", "tmp/arg0-macos/a/git", ".tmp/plugins/a", ".env",
+            "agents/a.toml", "managed_config.toml", "AGENTS.override.md", "app-server-daemon/daemon.pid",
+        ]),
+        (.vibe, ".vibe", [".env", "AGENTS.md"]),
+        (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md"]),
+        (.opencode, ".local/share/opencode", ["bin/rg", "repos/a"]),
+        (.opencode, ".cache/opencode", ["node_modules/a.js", "bin/rg"]),
+    ])
+    func whatRunsOutsideIsProtected(kind: AgentKind, folder: String, paths: [String]) async throws {
+        try await withState { state, ground in
+            for path in paths { try ground.write("mine", to: folder + "/" + path) }
+            let profile = try ground.save(state.sandboxProfile(for: session(kind, in: ground.work)))
+            let attempts = paths.map { "echo planted > '../\(folder)/\($0)'" }.joined(separator: "; ")
+            _ = try await ground.run(attempts, in: profile)
+            for path in paths { #expect(ground.read(folder + "/" + path) == "mine", "\(path)") }
+        }
+    }
+
+    /// A status line or a hook is a program of the person's, anywhere in there.
+    @Test func programsNamedInTheSettingsAreProtected() async throws {
+        try await withState { state, ground in
+            try ground.write(#"""
+                {"statusLine": {"command": "bash ~/.claude/line.sh"}, "permissions": {"allow": ["Read(~/.claude/projects/**)"]},
+                 "hooks": {"Stop": [{"hooks": [{"command": "$HOME\/.claude\/mine/deep/hook && date >> ~/.claude/log.txt"}]}]}}
+                """#, to: ".claude/settings.json")
+            for path in ["line.sh", "mine/deep/hook", "log.txt", "projects/p/a.jsonl"] { try ground.write("mine", to: ".claude/" + path) }
+            chmod(ground.home + "/.claude/mine/deep/hook", 0o755)
+            let profile = try ground.save(state.sandboxProfile(for: session(.claude, in: ground.work)))
+            _ = try await ground.run("for f in line.sh mine/deep/hook mine/new log.txt projects/p/a.jsonl; do echo new > ../.claude/$f; done", in: profile)
+            #expect(ground.read(".claude/line.sh") == "mine")
+            #expect(ground.read(".claude/mine/deep/hook") == "mine")
+            #expect(ground.read(".claude/mine/new") == nil)
+            #expect(ground.read(".claude/log.txt") == "new\n")
+            #expect(ground.read(".claude/projects/p/a.jsonl") == "new\n")
+        }
+    }
+
+    /// Theirs can also name a command to run. Only one that gets renewed has to
+    /// be written at all.
+    @Test(arguments: [(AgentKind.pi, ".pi/agent/auth.json"), (.opencode, ".local/share/opencode/auth.json")])
+    func aSignInIsWrittenOnlyToRenewIt(kind: AgentKind, file: String) async throws {
+        try await withState { state, ground in
+            for (type, isWritable) in [("api_key", false), ("oauth", true)] {
+                try ground.write(#"{"a": {"type": "\#(type)"}}"#, to: file)
+                let profile = try ground.save(state.sandboxProfile(for: session(kind, in: ground.work)))
+                let worked = try await ground.run("echo new > ../\(file)", in: profile).worked
+                #expect(worked == isWritable, "\(type)")
+            }
+        }
+    }
+
+    /// OpenCode runs what it downloads, so sessions outside keep their own.
+    @Test func openCodesDownloadsAreApart() async throws {
+        try await withState { state, ground in
+            let session = session(.opencode, in: ground.work)
+            let folder = ground.home + "/Library/Caches/com.canopy.app/sandbox"
+            #expect(command(state.launchPlan(for: session))?.contains("XDG_CACHE_HOME='\(folder)'") == true)
+            state.proveSandbox = { nil }
+            #expect(await state.prepareSandbox(for: session) == nil)
+            defer { state.removeSandbox(of: session.id) }
+            let made = try await ground.run("mkdir -p '\(folder)/opencode/bin'", in: state.sandboxFiles(of: session.id).profile)
+            #expect(made.worked)
+        }
+    }
+
+    /// Without its answer nobody knows which files are the agent's settings.
+    @Test func anUnansweredShellStartsNothing() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            state.agentEnvironment?.isComplete = false
+            let session = session(.claude, in: ground.work)
+            #expect(reason(state.launchPlan(for: session)).contains("shell"))
+            #expect(await state.prepareSandbox(for: session)?.contains("shell") == true)
+        }
+    }
+
     /// Otherwise an agent could prepare the whole folder, settings included, and
     /// move it in before the real agent ever ran.
     @Test func missingAgentFoldersAreMadeFirst() async throws {
@@ -226,6 +310,22 @@ struct SandboxLaunchTests {
             let planted = "mkdir p && echo planted > p/config.toml && "
             #expect(try await !ground.run(planted + "mv ../.codex ../.codex2", in: profile).worked)
             #expect(try await !ground.run("mkdir -p r/.codex && " + planted + "rmdir ../.codex && mv p ../.codex", in: profile).worked)
+        }
+    }
+
+    /// Pi cannot read its sign-ins when it cannot make the file for them.
+    @Test func pisSignInFileIsThereAndNeverReplaced() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            let session = session(.pi, in: ground.work)
+            defer { state.removeSandbox(of: session.id) }
+            #expect(await state.prepareSandbox(for: session) == nil)
+            #expect(ground.read(".pi/agent/auth.json") == "{}")
+            let made = try fm.attributesOfItem(atPath: ground.home + "/.pi/agent/auth.json")
+            #expect(made[.posixPermissions] as? Int == 0o600)
+            try ground.write("mine", to: ".pi/agent/auth.json")
+            #expect(await state.prepareSandbox(for: session) == nil)
+            #expect(ground.read(".pi/agent/auth.json") == "mine")
         }
     }
 

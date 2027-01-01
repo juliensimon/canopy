@@ -55,11 +55,13 @@ struct PiAdapter: AgentAdapter {
     }
 
     func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
-        let folder = environment.folder(.pi)
+        let folder = environment.folder(.pi), signIn = folder.appendingPath("auth.json")
         return AgentFiles(
             state: [folder],
-            protected: ["settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin"]
-                .map(folder.appendingPath),
-            credentials: [folder.appendingPath("auth.json")])
+            protected: [
+                "settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin",
+                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md",
+            ].map(folder.appendingPath) + unlessRenewed(signIn),
+            credentials: [signIn], neededFile: (signIn, "{}"))
     }
 }

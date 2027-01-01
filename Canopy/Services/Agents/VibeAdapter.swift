@@ -38,7 +38,8 @@ struct VibeAdapter: AgentAdapter {
         let folder = environment.folder(.vibe)
         return AgentFiles(
             state: [folder],
-            protected: ["config.toml", "hooks.toml", "skills", "tools", "agents", "prompts", "plugins"].map(folder.appendingPath),
+            protected: ["config.toml", "hooks.toml", "skills", "tools", "agents", "prompts", "plugins", "AGENTS.md", ".env"]
+                .map(folder.appendingPath),
             credentials: [folder.appendingPath(".env")])
     }
 }

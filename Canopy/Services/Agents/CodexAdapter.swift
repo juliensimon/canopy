@@ -67,8 +67,12 @@ struct CodexAdapter: AgentAdapter {
         let folder = environment.folder(.codex)
         return AgentFiles(
             state: [folder],
-            protected: ["config.toml", "hooks.json", "hooks", "prompts", "skills", "plugins", "rules", "AGENTS.md"]
-                .map(folder.appendingPath),
+            protected: [
+                "config.toml", "managed_config.toml", ".env", "hooks.json", "hooks", "prompts", "skills", "plugins", ".tmp",
+                "rules", "agents", "AGENTS.md", "AGENTS.override.md",
+                // Codex itself, and what every open session finds its programs with.
+                "packages", "app-server-daemon", "shell_snapshots", "tmp",
+            ].map(folder.appendingPath),
             credentials: [folder.appendingPath("auth.json")])
     }
 
@@ -76,7 +80,7 @@ struct CodexAdapter: AgentAdapter {
     /// fails. And it asks whether to trust a new folder, saves the answer in
     /// its settings, and cannot go on when it may not change them. Only this
     /// form of the setting answers it.
-    func confinement(flags: String, folders: [String], temporary: String) -> Confinement {
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
         let own = flag(["--sandbox", "-s", "--full-auto"], in: flags) ?? (flags.contains("sandbox_mode") ? "sandbox_mode" : nil)
         if let own {
             return .refuse("Codex can't use its own sandbox inside Canopy's. Remove \(own) from this session's Codex flags, or turn Canopy's sandbox off for it.")

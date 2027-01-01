@@ -65,10 +65,32 @@ extension SandboxRules {
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
-            protected: own.protected + [git.pointer].compactMap { $0 },
+            protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected) } + [git.pointer].compactMap { $0 },
             hidden: secrets(home: environment.home) + [configDir] + others,
             gitFolder: git.folder, ownGitFolder: git.own,
             reachableSockets: [folder, files.temporary])
+    }
+
+    /// A status line or a hook is a program of the person's, and it can be
+    /// anywhere among the agent's files. Folders count if there is a program in
+    /// them: a hook also names the log it writes.
+    static func programs(in folder: String, namedIn settings: [String]) -> [String] {
+        let files = FileManager.default
+        let texts = settings.compactMap { try? String(contentsOfFile: $0, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/") }
+        func isProgram(_ path: String) -> Bool {
+            var isFolder: ObjCBool = false
+            guard files.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue else { return false }
+            return files.isExecutableFile(atPath: path)
+                || ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "php", "lua"].contains((path as NSString).pathExtension)
+        }
+        return ((try? files.contentsOfDirectory(atPath: folder)) ?? []).filter { name in
+            let mention = "/\((folder as NSString).lastPathComponent)/\(name)"
+            guard texts.contains(where: { $0.contains(mention) }) else { return false }
+            let path = folder.appendingPath(name)
+            return isProgram(path) || (files.enumerator(atPath: path)?.prefix(2000).contains {
+                isProgram(path.appendingPath($0 as? String ?? ""))
+            } ?? false)
+        }.map(folder.appendingPath)
     }
 
     /// Variables that open doors the sandbox closes. Others stay: agents get

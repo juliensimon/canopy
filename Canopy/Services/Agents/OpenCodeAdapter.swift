@@ -30,9 +30,22 @@ struct OpenCodeAdapter: AgentAdapter {
         func folder(_ variable: String, _ standard: String) -> String {
             (environment.variables[variable] ?? environment.home.appendingPath(standard)).appendingPath("opencode")
         }
-        let settings = folder("XDG_CONFIG_HOME", ".config")
+        let settings = folder("XDG_CONFIG_HOME", ".config"), signIn = data.appendingPath("auth.json")
         return AgentFiles(
-            state: [data, folder("XDG_STATE_HOME", ".local/state"), folder("XDG_CACHE_HOME", ".cache")],
-            protected: [settings], credentials: [data.appendingPath("auth.json")], needed: [settings])
+            state: [data, folder("XDG_STATE_HOME", ".local/state"), downloads(environment)],
+            protected: [settings, data.appendingPath("bin"), data.appendingPath("repos")] + unlessRenewed(signIn),
+            credentials: [signIn], needed: [settings, data.appendingPath("repos")])
+    }
+
+    /// It runs what it downloads, so sessions in the sandbox have a folder of
+    /// their own for that.
+    private func downloads(_ environment: AgentEnvironment) -> String {
+        environment.home.appendingPath("Library/Caches/com.canopy.app/sandbox")
+    }
+
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        // It talks to its own helper for commands through a socket. Where it
+        // cannot reach that, every command takes 20 seconds longer.
+        .run(flags: flags, environment: ["XDG_CACHE_HOME": downloads(environment), "OPENCODE_PTY_SOCKET_DIR": temporary])
     }
 }

@@ -205,7 +205,14 @@ extension AppState {
             configDir: configDir, in: knownEnvironment)
     }
 
+    /// The agent's settings may be elsewhere then, and would not be protected.
+    private var shellDidNotAnswer: String? {
+        knownEnvironment.isComplete ? nil
+            : "Your shell did not tell Canopy in time where the agents keep their files, which the sandbox has to know. Try again."
+    }
+
     private func confine(_ session: SessionInfo, _ agent: any AgentAdapter, flags: String) -> Confinement {
+        if let shellDidNotAnswer { return .refuse(shellDidNotAnswer) }
         let folder = session.workingDirectory
         if SandboxBackend.isUnsafeContainerWorkingDirectory(folder, home: knownEnvironment.home) {
             return .refuse("Canopy's sandbox can't run in your home folder or above it, because an agent may change everything in its folder. Use a project folder, or turn the sandbox off.")
@@ -218,7 +225,7 @@ extension AppState {
         let folders = [SandboxBackend.realResolvedPath(folder)] + [repository].compactMap { $0 }
         return agent.confinement(
             flags: flags, folders: folders.reduce(into: []) { if !$0.contains($1) { $0.append($1) } },
-            temporary: sandboxFiles(of: session.id).temporary)
+            temporary: sandboxFiles(of: session.id).temporary, in: knownEnvironment)
     }
 
     /// Writes what the command needs. Returns why the sandbox cannot be used.
@@ -229,6 +236,8 @@ extension AppState {
             }
             isSandboxProven = true
         }
+        // Also if another tab asks it again just now.
+        if let shellDidNotAnswer { return shellDidNotAnswer }
         do {
             // Made now, or an agent could make them elsewhere, with settings in
             // them, and move them in.
@@ -236,6 +245,11 @@ extension AppState {
             for folder in (own?.state ?? []) + (own?.needed ?? []) {
                 try FileManager.default.createDirectory(
                     atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            // `withoutOverwriting`: it can be a sign-in.
+            if let file = own?.neededFile, !FileManager.default.fileExists(atPath: file.path) {
+                try Data(file.text.utf8).write(to: URL(fileURLWithPath: file.path), options: .withoutOverwriting)
+                chmod(file.path, 0o600)
             }
             try sandboxFiles(of: session.id).write(sandboxProfile(for: session).text)
             return nil
