@@ -15,7 +15,11 @@ final class TerminalSession: ObservableObject {
     @Published var title: String = ""
     @Published var processExited = false
     @Published var exitCode: Int32?
-    @Published var activity: SessionActivity = .idle
+    /// What the tab shows. Change it through `setActivity` so nobody misses it.
+    @Published private(set) var activity: SessionActivity = .idle
+    /// What the agent last reported, or nil when nothing has been reported and
+    /// `activity` is a guess from how quiet the terminal is.
+    @Published private(set) var agentStatus: AgentStatus?
 
     /// Raw output capture for clipboard copy.
     private var rawOutput = Data()
@@ -24,8 +28,27 @@ final class TerminalSession: ObservableObject {
     var hasCompletedSetup = false
     var onProcessExit: ((UUID) -> Void)?
     var onSessionFinished: ((UUID, String) -> Void)?
+    /// Called after every change, with `agentStatus` already up to date.
+    var onActivityChange: ((UUID, _ old: SessionActivity, _ new: SessionActivity) -> Void)?
+    /// Called once the terminal has been quiet for `settleDelay`, unless the
+    /// agent says it is still working.
+    var onOutputSettled: ((UUID) -> Void)?
+    var settleDelay: Duration = .seconds(2)
     private var idleTimer: Task<Void, Never>?
     private var justFinishedTimer: Task<Void, Never>?
+    private var settleTimer: Task<Void, Never>?
+
+    private var statusRecords = AgentStatusRecords()
+    /// Set between an agent's goodbye and the shell prompt. What it prints in
+    /// between ("Resume this session with…") is not work.
+    private var agentIsLeaving = false
+
+    /// Whether the shell itself is reading the terminal, so no program is
+    /// running in front of it. False while there is no terminal.
+    lazy var shellIsForeground: @MainActor () -> Bool = { [weak self] in
+        guard let process = self?.terminalView?.process, process.childfd >= 0 else { return false }
+        return tcgetpgrp(process.childfd) == process.shellPid
+    }
 
     /// When this terminal session was opened in Canopy (for token counting).
     let openedAt = Date()
@@ -76,6 +99,10 @@ final class TerminalSession: ObservableObject {
         let handler = TerminalDelegateHandler(session: self)
         view.processDelegate = handler
         self.delegateHandler = handler
+
+        Self.installStatusHandler(on: view.getTerminal()) { [weak self] payload in
+            self?.handleStatusPayload(payload)
+        }
 
         self.terminalView = view
         self.isRunning = true
@@ -196,25 +223,99 @@ final class TerminalSession: ObservableObject {
             rawOutput.removeFirst(rawOutput.count - maxRawOutputSize)
         }
 
+        // Before the visibility check: a prompt can be nothing but escape codes.
+        let atPrompt = shellIsForeground()
+        if atPrompt {
+            // A killed agent never clears its own status.
+            if agentStatus != nil { forgetAgentStatus() }
+            agentIsLeaving = false
+        }
+
         guard Self.containsVisibleContent(data) else { return }
-        // .needsInput is sticky against PTY output. A permission prompt keeps
-        // redrawing (spinner, caret blink), and treating those bytes as
-        // progress would stomp the state back to .working every frame. Only
-        // authoritative data may clear it.
+        restartSettleTimer()
+
+        // The guess below is only for programs that report nothing. Once one
+        // has reported, its output says nothing new: a permission prompt keeps
+        // redrawing while it waits.
+        guard agentStatus == nil, !agentIsLeaving, !atPrompt else { return }
+        // .needsInput is sticky here for the same reason.
         if activity != .needsInput {
-            activity = .working
+            setActivity(.working)
         }
         restartIdleTimer()
     }
 
-    /// Applies activity reported by Claude Code itself, which outranks the
-    /// PTY-silence heuristic. Cancels the pending timers so the two mechanisms
-    /// cannot fight: without this, the 5-second timer would still fire
-    /// `.justFinished` over an authoritative `.needsInput`.
+    /// Applies activity reported by `claude agents`, which outranks the
+    /// PTY-silence heuristic but not what the agent says through the terminal.
+    /// Cancels the pending timers so the two mechanisms cannot fight: without
+    /// this, the 5-second timer would still fire `.justFinished` over an
+    /// authoritative `.needsInput`.
     func setAuthoritativeActivity(_ newActivity: SessionActivity) {
+        guard agentStatus == nil else { return }
         idleTimer?.cancel()
         justFinishedTimer?.cancel()
+        setActivity(newActivity)
+    }
+
+    private func setActivity(_ newActivity: SessionActivity) {
+        let old = activity
+        guard newActivity != old else { return }
         activity = newActivity
+        onActivityChange?(id, old, newActivity)
+    }
+
+    // MARK: - Agent status (OSC 7501)
+
+    /// Answers and forwards OSC 7501 messages from `terminal`.
+    ///
+    /// The reply has to go out before this handler returns. Pi asks for status
+    /// and device attributes together and gives up on status if the second is
+    /// answered first, so hopping through a Task would lose it. SwiftTerm feeds
+    /// on the main queue, which is what makes `assumeIsolated` true.
+    static func installStatusHandler(
+        on terminal: Terminal,
+        _ handle: @escaping @MainActor (ArraySlice<UInt8>) -> String?
+    ) {
+        terminal.registerOscHandler(code: 7501) { [weak terminal] payload in
+            if let reply = MainActor.assumeIsolated({ handle(payload) }) {
+                terminal?.sendResponse(text: reply)
+            }
+        }
+    }
+
+    /// Applies one OSC 7501 message and returns the reply to send, if any.
+    func handleStatusPayload(_ payload: ArraySlice<UInt8>) -> String? {
+        guard let report = AgentStatusReport.parse(payload) else { return nil }
+        if report == .query { return "\u{1b}]7501;?\u{1b}\\" }
+
+        agentIsLeaving = report == .clear(id: "")
+        statusRecords.apply(report)
+        let status = statusRecords.effective
+        // Agents repeat themselves when they redraw.
+        if status != agentStatus {
+            agentStatus = status
+            idleTimer?.cancel()
+            justFinishedTimer?.cancel()
+            setActivity(SessionActivity(status))
+            if status?.state == .done { startJustFinishedTimer() }
+        }
+        // A turn can end with no visible text after the report.
+        if status?.state != .working { restartSettleTimer() }
+        return nil
+    }
+
+    private func forgetAgentStatus() {
+        statusRecords = AgentStatusRecords()
+        agentStatus = nil
+        justFinishedTimer?.cancel()
+        setActivity(.idle)
+    }
+
+    /// Tooltip text. Says so when the activity is only a guess.
+    var activityDescription: String {
+        // "Just Finished" decays to idle while the report still reads "done".
+        guard activity != .idle else { return activity.label }
+        return agentStatus?.summary ?? "\(activity.label) (estimated)"
     }
 
     /// Returns true if data contains printable characters beyond terminal control sequences.
@@ -235,6 +336,8 @@ final class TerminalSession: ObservableObject {
                         if next == UInt8(ascii: "]") {
                             // OSC terminates with BEL (0x07) or ST (ESC \)
                             if c == 0x07 { i = data.index(after: i); break }
+                            // Left for the outer loop, which skips ESC \ whole.
+                            if c == 0x1B { break }
                         } else if c >= 0x40 && c <= 0x7E {
                             // CSI terminates with a letter
                             i = data.index(after: i); break
@@ -262,7 +365,7 @@ final class TerminalSession: ObservableObject {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             if self.activity == .working {
-                self.activity = .justFinished
+                self.setActivity(.justFinished)
                 self.onSessionFinished?(self.id, self.title)
                 self.startJustFinishedTimer()
             }
@@ -275,8 +378,17 @@ final class TerminalSession: ObservableObject {
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             if self.activity == .justFinished {
-                self.activity = .idle
+                self.setActivity(.idle)
             }
+        }
+    }
+
+    private func restartSettleTimer() {
+        settleTimer?.cancel()
+        settleTimer = Task { @MainActor [weak self, settleDelay] in
+            try? await Task.sleep(for: settleDelay)
+            guard !Task.isCancelled, let self, self.agentStatus?.state != .working else { return }
+            self.onOutputSettled?(self.id)
         }
     }
 
@@ -301,6 +413,8 @@ final class TerminalSession: ObservableObject {
         self.isRunning = false
         self.processExited = true
         self.exitCode = exitCode
+        // No prompt will follow to release it.
+        if agentStatus != nil { forgetAgentStatus() }
         self.onProcessExit?(id)
     }
 
@@ -314,18 +428,31 @@ final class TerminalSession: ObservableObject {
 enum SessionActivity: String {
     case idle
     case working
-    /// Claude is blocked waiting on the user -- a permission prompt, a
-    /// sandbox request, any open dialog. Only ever set from authoritative
-    /// data (`claude agents --json`), never guessed from the PTY, because a
-    /// waiting prompt is indistinguishable from silence at the byte level.
+    /// The agent is blocked waiting on the user -- a permission prompt, a
+    /// question, a sign-in. Only ever set from what the agent reports, never
+    /// guessed from the PTY, because a waiting prompt is indistinguishable
+    /// from silence at the byte level.
     case needsInput
+    /// The agent's last turn ended in an error, such as an API failure.
+    case failed
     case justFinished
+
+    init(_ status: AgentStatus?) {
+        switch status?.state {
+        case .idle, nil: self = .idle
+        case .working: self = .working
+        case .blocked: self = .needsInput
+        case .error: self = .failed
+        case .done: self = .justFinished
+        }
+    }
 
     var label: String {
         switch self {
         case .idle: return "Idle"
         case .working: return "Working"
         case .needsInput: return "Needs Input"
+        case .failed: return "Error"
         case .justFinished: return "Just Finished"
         }
     }

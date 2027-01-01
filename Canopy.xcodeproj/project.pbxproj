@@ -34,6 +34,7 @@
 		35115962684F2B524CCD786C /* PromptPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BBB56AB0E1FD63030164560 /* PromptPickerSheet.swift */; };
 		359123E05E912D39DBE9FEAE /* AddProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028C5B5137B3ECE6C957B6EC /* AddProjectSheet.swift */; };
 		36E43509BB7C45DF3228C5BB /* GitServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C1D664559A35613DEC8E65E /* GitServiceTests.swift */; };
+		430C5B68E6A7BC7F9193081E /* LiveStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 464C141721549982BCB80601 /* LiveStatusTests.swift */; };
 		43977C8A29ACAAD62C7C7984 /* PromptLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C85444255E7242BE9164BC3 /* PromptLibrary.swift */; };
 		44FD7A8C10F00F715B09A452 /* ClaudeSessionFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57D180AE6F7256C49CA80C3 /* ClaudeSessionFinder.swift */; };
 		4627A8F361E31D9EA414F797 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5783A7428557B472B76840C3 /* ProjectDetailView.swift */; };
@@ -159,6 +160,7 @@
 		43A620218A72BDE454D69504 /* SandboxChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxChecker.swift; sourceTree = "<group>"; };
 		43E2818C52F1491CECED6EA6 /* HelpView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpView.swift; sourceTree = "<group>"; };
 		449CEEDE520CA879418BFDB0 /* ActivityData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityData.swift; sourceTree = "<group>"; };
+		464C141721549982BCB80601 /* LiveStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStatusTests.swift; sourceTree = "<group>"; };
 		46D422E570979B7E618CD81A /* ProjectResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectResolutionTests.swift; sourceTree = "<group>"; };
 		497546CA25721070281597DB /* PromptLibrarySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptLibrarySettingsView.swift; sourceTree = "<group>"; };
 		49C0B65E7E197C57411BA159 /* ClaudeLaunchCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeLaunchCommandTests.swift; sourceTree = "<group>"; };
@@ -375,6 +377,7 @@
 				D8815ACE4151F62175FCCC17 /* GitServiceStatusTests.swift */,
 				3C1D664559A35613DEC8E65E /* GitServiceTests.swift */,
 				357D44B70B337CBEA901EFC2 /* GitStatusPollingTests.swift */,
+				464C141721549982BCB80601 /* LiveStatusTests.swift */,
 				2117D13FD29C493DD7750CC7 /* MergeHookIsolationTests.swift */,
 				E928FA92524418DF6045AD6C /* MergeWorktreeTests.swift */,
 				96866F8C0F3D4596B7B10674 /* ModelTypeTests.swift */,
@@ -601,6 +604,7 @@
 				D25D5684810B60D6B03D8100 /* GitServiceStatusTests.swift in Sources */,
 				36E43509BB7C45DF3228C5BB /* GitServiceTests.swift in Sources */,
 				E73A6C51EDB818ECA20D8A25 /* GitStatusPollingTests.swift in Sources */,
+				430C5B68E6A7BC7F9193081E /* LiveStatusTests.swift in Sources */,
 				7BBD2482BE31DC61293CBFD7 /* MergeHookIsolationTests.swift in Sources */,
 				2C645C1A5FA86061FE955BDB /* MergeWorktreeTests.swift in Sources */,
 				EE189F53348D8A0F48F1BE51 /* ModelTypeTests.swift in Sources */,

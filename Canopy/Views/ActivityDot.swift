@@ -81,7 +81,7 @@ struct ActivityDot: View {
         switch activity {
         case .idle: return 0.15
         case .working: return 0.3
-        case .needsInput: return 0.0
+        case .needsInput, .failed: return 0.0
         case .justFinished: return 0.0
         }
     }
@@ -90,7 +90,7 @@ struct ActivityDot: View {
         switch activity {
         case .idle: return .gray
         case .working: return .green
-        case .needsInput: return .orange
+        case .needsInput, .failed: return .orange
         case .justFinished: return .blue
         }
     }
@@ -99,7 +99,7 @@ struct ActivityDot: View {
         switch activity {
         case .idle: return 0.4
         case .working: return 1.0
-        case .needsInput: return 1.0
+        case .needsInput, .failed: return 1.0
         case .justFinished: return 1.0
         }
     }

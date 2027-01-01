@@ -215,7 +215,7 @@ struct StatusBar: View {
         case .working: return .green
         // A blocked session used to be counted and coloured as idle, which is
         // exactly backwards: it is the one that needs you.
-        case .needsInput: return .orange
+        case .needsInput, .failed: return .orange
         case .idle, .justFinished: return .gray.opacity(0.4)
         }
     }
