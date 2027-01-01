@@ -523,4 +523,75 @@ final class LiveStatusTests {
         try await Task.sleep(for: .milliseconds(700))
         #expect(session.activity == .needsInput)
     }
+
+    // MARK: - Closing a tab
+
+    /// Process ids of the shell and of what runs in front of it.
+    private func pids() throws -> (shell: pid_t, program: pid_t) {
+        let process = try #require(session.terminalView?.process)
+        return (process.shellPid, tcgetpgrp(process.childfd))
+    }
+
+    private func isGone(_ pid: pid_t) -> Bool { kill(pid, 0) != 0 }
+
+    /// An agent left behind keeps working, and spending, where nobody sees it.
+    /// An interactive shell ignores SIGTERM, so asking politely did nothing.
+    @Test func closingATabEndsWhatRunsInIt() async throws {
+        try await startShell()
+        session.sendCommand(blockedAgent)
+        #expect(try await wait(15) { session.activity == .needsInput })
+        let (shell, program) = try pids()
+        #expect(program != shell)
+
+        session.stop()
+
+        #expect(try await wait(15) { isGone(program) }, "the agent is still running")
+        #expect(try await wait(15) { isGone(shell) }, "the shell is still running")
+    }
+
+    @Test func closingATabEndsASuspendedAgent() async throws {
+        try await startShell()
+        session.sendCommand(blockedAgent)
+        #expect(try await wait(15) { session.activity == .needsInput })
+        let (_, program) = try pids()
+        session.send(text: "\u{1a}")
+        #expect(try await wait(15) { session.foreground() == .shell })
+
+        session.stop()
+
+        #expect(try await wait(15) { isGone(program) })
+    }
+
+    @Test func closingATabEndsAnAgentThatIgnoresHangups() async throws {
+        try await startShell()
+        session.sendCommand(blockedAgent.replacingOccurrences(of: "$|=1;", with: "$|=1; $SIG{HUP}=$SIG{TERM}=\"IGNORE\";"))
+        #expect(try await wait(15) { session.activity == .needsInput })
+        let (_, program) = try pids()
+
+        session.stop()
+
+        #expect(try await wait(15) { isGone(program) })
+    }
+
+    /// Someone who typed `nohup … &` asked for it to outlive the terminal.
+    @Test func closingATabSparesWhatWasDetachedOnPurpose() async throws {
+        try await startShell()
+        let file = NSTemporaryDirectory() + "canopy-nohup-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        session.sendCommand("nohup /bin/sleep 60 >/dev/null 2>&1 & echo $! > \(file)")
+        var pid: pid_t = 0
+        #expect(try await wait(15) {
+            pid = (try? String(contentsOfFile: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+            return pid > 0
+        })
+        defer { kill(pid, SIGKILL) }
+        try await Task.sleep(for: .milliseconds(300))
+        let (shell, _) = try pids()
+
+        session.stop()
+
+        #expect(try await wait(15) { isGone(shell) })
+        try await Task.sleep(for: .seconds(4))
+        #expect(!isGone(pid))
+    }
 }

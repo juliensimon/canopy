@@ -265,15 +265,37 @@ final class TerminalSession: ObservableObject {
     }
 
     func stop() {
-        // Kill the child (shell + claude) -- without this the process keeps
-        // running (and an agent keeps working/spending) invisibly until the
-        // app quits: the pty master stays retained by the pending read.
+        if let process = terminalView?.process { Self.hangUp(process) }
         terminalView?.terminate()
         terminalView = nil
         isRunning = false
         idleTimer?.cancel()
         justFinishedTimer?.cancel()
         settleTimer?.cancel()
+    }
+
+    /// Ends the shell and whatever runs in front of it, the way closing a
+    /// terminal window does. Otherwise an agent keeps working, and spending,
+    /// unseen until the app quits.
+    ///
+    /// SwiftTerm's `terminate()` is not enough. It sends SIGTERM, which an
+    /// interactive shell ignores, and its pending read keeps the terminal open,
+    /// so no hangup follows by itself. A shell that gets one passes it on to
+    /// its jobs, suspended ones too, but not to those started with `nohup`.
+    private static func hangUp(_ process: LocalProcess) {
+        let shell = process.shellPid
+        guard shell > 0, process.childfd >= 0 else { return }
+        let program = tcgetpgrp(process.childfd)
+        kill(shell, SIGHUP)
+
+        Task.detached {
+            try? await Task.sleep(for: .seconds(5))
+            // Still in this terminal's session, so the ids have not been reused.
+            if program > 1, getsid(program) == shell { kill(-program, SIGKILL) }
+            if getsid(shell) == shell { kill(shell, SIGKILL) }
+            try? await Task.sleep(for: .milliseconds(200))
+            waitpid(shell, nil, WNOHANG)    // SwiftTerm stopped watching it
+        }
     }
 
     // MARK: - Private
