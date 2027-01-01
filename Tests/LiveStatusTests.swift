@@ -268,6 +268,25 @@ final class LiveStatusTests {
         #expect(sent.text.hasPrefix("\u{1b}]7501;?\u{1b}\\\u{1b}["))
     }
 
+    /// A shell that inherits Canopy's open files keeps them open for as long
+    /// as the tab lives. If one is the pipe of a `git` or `claude` that was
+    /// running when the tab opened, whoever reads that pipe waits until the
+    /// tab is closed.
+    @Test func theShellInheritsNoOpenFiles() async throws {
+        let pipe = Pipe()
+        let reader = pipe.fileHandleForReading.fileDescriptor
+        #expect(fcntl(reader, F_SETFL, O_NONBLOCK) == 0)
+
+        _ = session.start(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        defer { session.stop() }
+        try pipe.fileHandleForWriting.close()
+
+        // 0 is end of file. -1 (EAGAIN) means someone still holds the other end.
+        var byte: UInt8 = 0
+        #expect(try await wait(15) { read(reader, &byte, 1) == 0 })
+        #expect(session.terminalView?.process.running == true, "the shell has to outlive the check")
+    }
+
     /// The whole path: a program in a real shell reports that it is blocked,
     /// then ends without clearing it.
     @Test func realShellReportsThenReturns() async throws {

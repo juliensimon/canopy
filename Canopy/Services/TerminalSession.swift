@@ -109,6 +109,7 @@ final class TerminalSession: ObservableObject {
 
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
 
+        _ = Self.closeOpenFilesInForkedShells
         view.startProcess(
             executable: shell,
             args: ["-l"],
@@ -119,6 +120,28 @@ final class TerminalSession: ObservableObject {
 
         return view
     }
+
+    /// Keeps Canopy's open files out of the shells it starts.
+    ///
+    /// SwiftTerm starts a shell with `forkpty`, which hands it every one of
+    /// them. If one is the pipe of a `git` or `claude` running at that moment,
+    /// the shell holds it open, and whoever reads that pipe waits for an end
+    /// that only comes when the tab closes. (`Process` passes its children
+    /// nothing but their own input and output.)
+    ///
+    /// Done in the new process, between the fork and the shell, because other
+    /// threads open pipes at any moment: closing them beforehand leaves a gap.
+    /// Only async-signal-safe calls are allowed there, so no allocation.
+    private static let closeOpenFilesInForkedShells: Void = {
+        pthread_atfork(nil, nil) {
+            var fd = STDERR_FILENO + 1
+            let end = getdtablesize()
+            while fd < end {
+                _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+                fd += 1
+            }
+        }
+    }()
 
     func send(text: String) {
         guard let view = terminalView else { return }
