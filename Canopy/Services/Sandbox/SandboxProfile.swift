@@ -26,6 +26,9 @@ struct SandboxProfile: Equatable, Sendable {
     /// A repository's `.git` folder. It is writable only if it is in `writable`.
     /// What makes git run programs is protected in it.
     var gitFolder: String?
+    /// The part of it that belongs to this session: for a worktree its private
+    /// folder, otherwise all of it.
+    var ownGitFolder: String?
     /// Folders whose sockets may be connected to.
     var reachableSockets: [String] = []
     var network = Network.internet
@@ -48,7 +51,7 @@ struct SandboxProfile: Equatable, Sendable {
             "allow file-write*",
             writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
                 + devices + terminals)
-        if let git { rules += Self.gitRules(git) }
+        if let git { rules += Self.gitRules(git, own: ownGitFolder.map(Self.real)) }
         rules += Self.rule("deny file-write*", protected.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-read* file-write*", hidden.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
@@ -57,6 +60,10 @@ struct SandboxProfile: Equatable, Sendable {
         let fixed = Set((protected + hidden + [git].compactMap { $0 }).flatMap(Self.ancestors))
             .filter { folder in writable.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
         rules += Self.rule("deny file-write-unlink", fixed.union(writable).sorted().map { Self.filter("literal", $0) })
+        // The same for one that is missing, which could be moved in ready-made.
+        rules += Self.rule(
+            "deny file-write-create",
+            fixed.filter { !FileManager.default.fileExists(atPath: $0) }.sorted().map { Self.filter("literal", $0) })
 
         rules += [
             // A disk image could be put over a protected folder.
@@ -95,30 +102,41 @@ struct SandboxProfile: Equatable, Sendable {
     ]
 
     /// Git runs programs named in its settings and hooks, and reads both from
-    /// wherever `commondir` points.
-    private static func gitRules(_ git: String) -> [String] {
-        let root = "^" + escaped(git), module = "(worktrees/[^/]+/)?modules/(.*/)?"
+    /// wherever `commondir` points. A stopped rebase also has a list of commands.
+    /// The disk ignores case, and so do these patterns.
+    private static func gitRules(_ git: String, own: String?) -> [String] {
+        let root = "^" + escaped(git), worktree = "(worktrees/[^/]+/)?"
+        let running = ["rebase-merge", "rebase-apply", "sequencer"]
+        // What changes in a submodule by working in it. Not the rest: a folder
+        // could be moved in with settings in it.
+        let working = running + [
+            "objects", "refs", "logs", "lfs", "index", "packed-refs", "shallow", "gc.pid", "gc.log", "HEAD", "ORIG_HEAD",
+            "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+            "REBASE_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES",
+        ]
         return rule("deny file-write*", [
             filter("literal", git),
+            filter("regex", "\(root)/\(worktree)modules(/|$)"),
+            filter("regex", "\(root)/\(worktree)\(anyOf(running, orFoldedLetters: false))(/|$)"),
+        ]) + rule("allow file-write*", [
+            filter("regex", "\(root)/\(worktree)modules/(.*/)?\(anyOf(working, orFoldedLetters: false))(\\.lock|\\.new)?(/|$)"),
+        ] + running.compactMap { name in own.map { filter("subpath", $0.appendingPath(name)) } })
+        + rule("deny file-write*", [
             filter("regex", "\(root)/\(anyOf(["hooks", "config", "config.worktree", "commondir"]))(/|$)"),
             filter("regex", "\(root)/worktrees/[^/]+/\(anyOf(["config.worktree"]))$"),
-            filter("regex", "\(root)/\(module)\(anyOf(["hooks", "config", "config.worktree", "commondir"]))(/|$)"),
+            filter("regex", "\(root)/\(worktree)modules/(.*/)?\(anyOf(["hooks", "config", "config.worktree", "commondir"], orFoldedLetters: false))(/|$)"),
         ]) + rule("deny file-write-data file-write-unlink", [
             // Not `create`: git makes these for a new worktree.
             filter("regex", "\(root)/worktrees/[^/]+/\(anyOf(["commondir", "gitdir"]))$"),
         ]) + rule("deny file-write-unlink", [
-            "(require-all (vnode-type DIRECTORY) \(filter("regex", "\(root)/worktrees(/[^/]+(/modules)?)?$")))",
-            "(require-all (vnode-type DIRECTORY) \(filter("regex", "\(root)/(worktrees/[^/]+/)?modules(/.*)?$"))"
-                + " (require-not \(filter("regex", "/(refs|logs|objects|rebase-merge|rebase-apply|sequencer)(/|$)"))))",
+            "(require-all (vnode-type DIRECTORY) \(filter("regex", "\(root)/worktrees(/[^/]+)?$")))",
         ])
     }
 
-    /// The disk ignores case, and folds some other letters to these.
-    private static func anyOf(_ names: [String]) -> String {
-        let spelled = names.map { name in
-            name.map { $0.isLetter ? "[\($0.lowercased())\($0.uppercased())]" : escaped(String($0)) }.joined()
-        }
-        return "(" + (spelled + ["[^/]*[^ -~/][^/]*"]).joined(separator: "|") + ")"
+    /// - Parameter orFoldedLetters: also every name with other than plain
+    ///   letters. The disk takes some of those for these: `ſ` for `s`.
+    private static func anyOf(_ names: [String], orFoldedLetters: Bool = true) -> String {
+        "(" + (names.map(escaped) + (orFoldedLetters ? ["[^/]*[^ -~/][^/]*"] : [])).joined(separator: "|") + ")"
     }
 
     private static func escaped(_ text: String) -> String {

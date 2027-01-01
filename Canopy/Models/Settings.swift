@@ -5,6 +5,9 @@ import Foundation
 enum SandboxBackend: String, Codable {
     /// No isolation -- claude runs directly on the host.
     case off
+    /// The whole agent, any of the five, in a macOS sandbox with a profile that
+    /// Canopy writes. See `SandboxProfile`.
+    case canopy
     /// Docker Sandboxes microVM (`sbx run`). Requires Docker Desktop.
     case dockerSbx
     /// Apple's `container` runtime -- one lightweight VM per container.
@@ -49,6 +52,7 @@ enum SandboxBackend: String, Codable {
     var displayName: String {
         switch self {
         case .off: return "Off"
+        case .canopy: return "Canopy sandbox"
         case .claudeNative: return "Claude sandbox (Bash only)"
         case .dockerSbx: return "Docker Sandbox (sbx)"
         case .appleContainer: return "Apple container"
@@ -63,7 +67,7 @@ enum SandboxBackend: String, Codable {
     /// `.appleContainer` does not -- it writes its registry entry into the
     /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid.
     /// `.dockerSbx` shares nothing of ~/.claude at all.
-    var reportsToHostAgentRegistry: Bool { self == .off || self == .claudeNative }
+    var reportsToHostAgentRegistry: Bool { !usesVM }
 
     /// Whether the registry entry this backend writes can be trusted to say
     /// *which conversation* a session is running.
@@ -126,7 +130,8 @@ enum SandboxBackend: String, Codable {
         var parts: [String]
         let flags = claudeFlags.trimmingCharacters(in: .whitespaces)
         switch self {
-        case .off:
+        case .off, .canopy:
+            // `launchPlan` puts Canopy's sandbox in front.
             parts = ["claude"]
         case .claudeNative:
             // --settings takes inline JSON as well as a path (verified on

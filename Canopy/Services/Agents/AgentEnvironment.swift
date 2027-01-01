@@ -48,7 +48,7 @@ struct AgentEnvironment: Sendable {
           if [ -n "$p" ]; then printf 'path %s %s\\n' "$c" "$p"
           elif command -v "$c" >/dev/null 2>&1; then printf 'shell %s -\\n' "$c"; fi
         done
-        for v in CLAUDE_CONFIG_DIR CODEX_HOME VIBE_HOME PI_CODING_AGENT_DIR XDG_DATA_HOME; do
+        for v in CLAUDE_CONFIG_DIR CODEX_HOME VIBE_HOME PI_CODING_AGENT_DIR XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME; do
           x=$(/usr/bin/printenv "$v") && [ -n "$x" ] && printf 'variable %s %s\\n' "$v" "$x"
         done
         printf '%s\\n' '\(end)'

@@ -200,6 +200,7 @@ struct WorktreeSheet: View {
                 )) {
                     Text("Use project default").tag(SandboxBackend?.none)
                     Text(SandboxBackend.off.displayName).tag(SandboxBackend?.some(.off))
+                    Text(SandboxBackend.canopy.displayName).tag(SandboxBackend?.some(.canopy))
                     Group {
                         Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend?.some(.claudeNative))
                         Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend?.some(.dockerSbx))

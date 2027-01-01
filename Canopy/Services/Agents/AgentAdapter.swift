@@ -47,6 +47,32 @@ protocol AgentAdapter: Sendable {
     var savesTotals: Bool { get }
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
+
+    /// Its own files, for the sandbox.
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles
+    /// What it needs to run inside Canopy's sandbox.
+    /// - Parameter folders: those it works in, which it need not ask about.
+    func confinement(flags: String, folders: [String], temporary: String) -> Confinement
+}
+
+struct AgentFiles: Equatable, Sendable {
+    /// Where it keeps conversations, logs and the like.
+    var state: [String]
+    var statePrefixes: [String] = []
+    /// In there, what makes it run programs or changes what it may do. The
+    /// person's next session, perhaps without a sandbox, would obey it.
+    var protected: [String]
+    /// Its sign-in, which the other agents must not read.
+    var credentials: [String]
+    /// A folder among `protected` that it will not start without.
+    var needed: [String] = []
+}
+
+enum Confinement: Equatable, Sendable {
+    /// - Parameter flags: the person's, with what the agent needs in front.
+    case run(flags: String, environment: [String: String])
+    /// Why not, in words for the user.
+    case refuse(String)
 }
 
 enum Conversation: Equatable, Sendable {
@@ -64,10 +90,26 @@ extension AgentAdapter {
 
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
 
+    func confinement(flags: String, folders: [String], temporary: String) -> Confinement {
+        .run(flags: flags, environment: [:])
+    }
+
+    /// The first of these in the flags, `--name value` or `--name=value`.
+    func flag(_ names: [String], in flags: String) -> String? {
+        flags.split(whereSeparator: \.isWhitespace).lazy.compactMap { word in
+            names.first { word == $0 || word.hasPrefix($0 + "=") }
+        }.first
+    }
+
     /// Joins the parts of a command that are there.
     func line(_ parts: String?...) -> String {
         parts.compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
+}
+
+extension String {
+    /// A path inside this folder.
+    func appendingPath(_ name: String) -> String { (self as NSString).appendingPathComponent(name) }
 }
 
 enum Agents {

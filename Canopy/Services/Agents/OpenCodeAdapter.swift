@@ -23,4 +23,16 @@ struct OpenCodeAdapter: AgentAdapter {
         case .resume(let id): line(launcher, "--standalone", flags, "--session \(id)")
         }
     }
+
+    /// Its settings are in a folder of their own.
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let data = environment.folder(.opencode)
+        func folder(_ variable: String, _ standard: String) -> String {
+            (environment.variables[variable] ?? environment.home.appendingPath(standard)).appendingPath("opencode")
+        }
+        let settings = folder("XDG_CONFIG_HOME", ".config")
+        return AgentFiles(
+            state: [data, folder("XDG_STATE_HOME", ".local/state"), folder("XDG_CACHE_HOME", ".cache")],
+            protected: [settings], credentials: [data.appendingPath("auth.json")], needed: [settings])
+    }
 }

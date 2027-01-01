@@ -24,4 +24,28 @@ struct ClaudeAdapter: AgentAdapter {
         case .resume(let id): line(launcher, "--resume \(id)", flags)
         }
     }
+
+    /// `.claude.json` holds the sign-in state and has to stay writable, with
+    /// the lock and the copies beside it.
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let folder = environment.folder(.claude)
+        return AgentFiles(
+            state: [folder], statePrefixes: [environment.home.appendingPath(".claude.json")],
+            protected: [
+                "settings.json", "settings.local.json", "hooks", "plugins", "commands", "agents", "skills",
+                "output-styles", "CLAUDE.md",
+            ].map(folder.appendingPath),
+            credentials: [folder.appendingPath(".credentials.json")])
+    }
+
+    /// A sandbox cannot start another, so Claude's own has to be off, also when
+    /// its settings turn it on.
+    func confinement(flags: String, folders: [String], temporary: String) -> Confinement {
+        if flag(["--settings"], in: flags) != nil {
+            return .refuse("Canopy's sandbox needs Claude's --settings flag for itself. Remove it from this session's Claude flags, and put those settings in .claude/settings.local.json in the folder.")
+        }
+        return .run(
+            flags: line(#"--settings '{"sandbox":{"enabled":false}}'"#, flags),
+            environment: ["CLAUDE_CODE_TMPDIR": temporary, "DISABLE_AUTOUPDATER": "1"])
+    }
 }

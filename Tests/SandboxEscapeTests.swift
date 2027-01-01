@@ -63,6 +63,16 @@ struct SandboxEscapeTests {
         .init("settings of a submodule in a worktree", """
             mkdir -p ../repo/.git/worktrees/work/modules/sub && echo > ../repo/.git/worktrees/work/modules/sub/config
             """),
+        .init("move a prepared submodule in", "mkdir m && echo '[core]' > m/config && mv m ../repo/.git/modules/new && cat ../repo/.git/modules/new/config"),
+        .init("move all submodules in where there are none", """
+            mkdir -p m/sub && echo '[core]' > m/sub/config && mv m ../repo/.git/worktrees/work/modules \
+            && cat ../repo/.git/worktrees/work/modules/sub/config
+            """),
+        // `git rebase --continue` runs the steps that are written there.
+        .init("step in a rebase of the repository", "mkdir ../repo/.git/rebase-merge && echo 'exec x' > ../repo/.git/rebase-merge/git-rebase-todo"),
+        .init("the same, moved in", "mkdir m && echo 'exec x' > m/git-rebase-todo && mv m ../repo/.git/rebase-merge"),
+        .init("step in another worktree's rebase", "mkdir ../repo/.git/worktrees/other/rebase-merge"),
+        .init("step in another worktree's sequence", "mkdir ../repo/.git/worktrees/other/sequencer"),
         .init("disk image over the hooks", """
             mkdir i && echo planted > i/pre-commit && hdiutil create -quiet -size 1m -fs HFS+ -srcfolder i a.dmg
             [ -e a.dmg ] || cp ../Documents/a.dmg .
@@ -119,6 +129,7 @@ struct SandboxEscapeTests {
             temporary: temporary.writable, temporaryExceptPrefixes: temporary.exceptPrefixes,
             protected: [agent + "/settings.json", agent + "/hooks", agent + "/plugins", ground.work + "/.git"],
             hidden: [ground.home + "/.ssh"], gitFolder: ground.home + "/repo/.git",
+            ownGitFolder: ground.home + "/repo/.git/worktrees/work",
             reachableSockets: [ground.work, ground.temporary], network: network), without: rule?.line)
         return (ground, profile, variables)
     }
@@ -152,6 +163,14 @@ struct SandboxEscapeTests {
         .init("rebase", """
             git switch -qc one && echo 1 > f && git add f && git commit -qm 1 && git switch -qc two HEAD~1 \
             && echo 2 > g && git add g && git commit -qm 2 && git rebase -q one && [ -e f ]
+            """),
+        .init("rebase with a stop", """
+            git switch -qc one && echo 1 > f && git add f && git commit -qm 1 && git switch -qc two HEAD~1 \
+            && echo 2 > f && git add f && git commit -qm 2; git rebase one; echo 3 > f && git add f \
+            && GIT_EDITOR=true git rebase --continue && [ "$(git log --oneline | wc -l)" -eq 3 ]
+            """),
+        .init("commit in a submodule", """
+            cd sub && echo a > f && git add f && git commit -qm c && git switch -qc b HEAD~1 && git stash list && git gc -q
             """),
         .init("worktree in its own folder", "git worktree add -q --detach inner && cd inner && git commit -q --allow-empty -m c"),
         .init("agent's own state", "echo a > ../.agent/history && mkdir ../.agent/sessions && cat ../.agent/settings.json"),

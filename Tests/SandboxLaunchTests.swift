@@ -1,0 +1,310 @@
+import Foundation
+import Testing
+@testable import Canopy
+
+/// How a session gets into Canopy's sandbox, and when it starts nothing.
+@Suite("Sandbox launch")
+@MainActor
+struct SandboxLaunchTests {
+    private let fm = FileManager.default
+
+    /// A made-up home with a folder to work in and every agent installed.
+    private func withState(_ body: (AppState, SandboxGround) async throws -> Void) async throws {
+        let ground = try SandboxGround()
+        let state = AppState(configDir: ground.home + "/.config/canopy")
+        state.settings.sandboxBackend = .canopy
+        state.agentEnvironment = AgentEnvironment(
+            home: ground.home, executables: Dictionary(uniqueKeysWithValues: AgentKind.all.map { ($0, "/usr/bin/true") }))
+        defer { state.stopAllSessions() }
+        try await body(state, ground)
+    }
+
+    private func session(_ kind: AgentKind, in folder: String, flags: String? = nil) -> SessionInfo {
+        var session = SessionInfo(name: "t", workingDirectory: folder)
+        session.agent = kind
+        session.agentFlags = flags
+        return session
+    }
+
+    private func command(_ plan: LaunchPlan) -> String? {
+        if case .run(let command, _) = plan { return command }
+        return nil
+    }
+
+    private func reason(_ plan: LaunchPlan) -> String {
+        if case .refuse(let reason) = plan { return reason }
+        return ""
+    }
+
+    private func wait(_ seconds: TimeInterval = 15, until condition: () -> Bool) async throws -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    // MARK: - Commands
+
+    @Test(arguments: AgentKind.all) func eachAgentsExactCommand(kind: AgentKind) async throws {
+        try await withState { state, ground in
+            let session = session(kind, in: ground.work, flags: "--x")
+            let id = session.id.uuidString, low = id.lowercased(), temporary = "/private/tmp/canopy-" + low.filter { $0 != "-" }.prefix(12)
+            let own = switch kind {
+            case .claude: #"CLAUDE_CODE_TMPDIR='\#(temporary)' DISABLE_AUTOUPDATER='1' TMPDIR='\#(temporary)' claude --settings '{"sandbox":{"enabled":false}}' --x --session-id \#(id)"#
+            case .codex: #"TMPDIR='\#(temporary)' codex --no-daemon -c 'sandbox_mode="danger-full-access"' -c 'projects={"\#(ground.work)"={trust_level="trusted"}}' --x"#
+            case .vibe: "TMPDIR='\(temporary)' vibe --x --session-id \(low)"
+            case .pi: "TMPDIR='\(temporary)' pi --x --session-id \(low)"
+            default: "TMPDIR='\(temporary)' opencode --standalone --x --session ses_\(low.filter { $0 != "-" }.prefix(26))"
+            }
+            #expect(command(state.launchPlan(for: session)) == """
+                /usr/bin/sandbox-exec -D TTY="$(tty)" -f '\(ground.home)/.config/canopy/v2/sandbox/\(low)/profile.sb' \
+                /usr/bin/env -u SSH_AUTH_SOCK -u GH_TOKEN -u GITHUB_TOKEN \
+                -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \(own)
+                """)
+        }
+    }
+
+    /// The command as the shell runs it, with an agent that tells what it got.
+    @Test(arguments: [#"it's "a\b" (c)"#, "plain"])
+    func whatTheAgentGets(name: String) async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/" + name
+            try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            try ground.write("#!/bin/sh\nfor a in \"$@\"; do printf 'arg:%s\\n' \"$a\"; done; env; echo a > inside; echo a > ../outside\n", to: "bin/codex")
+            chmod(ground.home + "/bin/codex", 0o755)
+            let session = session(.codex, in: folder, flags: "")
+            #expect(await state.prepareSandbox(for: session) == nil)
+            let result = try await ground.run("cd \"$F\" && " + #require(command(state.launchPlan(for: session))), variables: [
+                "F": folder, "PATH": ground.home + "/bin:/usr/bin:/bin", "GH_TOKEN": "planted-1", "SSH_AUTH_SOCK": "/planted-2",
+                "AWS_SECRET_ACCESS_KEY": "planted-3", "OPENAI_API_KEY": "its-own",
+            ])
+            let toml = folder.replacingOccurrences(of: #"\"#, with: #"\\"#).replacingOccurrences(of: #"""#, with: #"\""#)
+            #expect(result.output.contains("arg:projects={\"\(toml)\"={trust_level=\"trusted\"}}"))
+            #expect(!result.output.contains("planted"))
+            // Agents get their own keys this way.
+            #expect(result.output.contains("OPENAI_API_KEY=its-own"))
+            #expect(result.output.contains("TMPDIR=/private/tmp/canopy-"))
+            #expect(fm.fileExists(atPath: folder + "/inside"))
+            #expect(!fm.fileExists(atPath: ground.work + "/outside"))
+            state.removeSandbox(of: session.id)
+        }
+    }
+
+    @Test func offIsUnchanged() async throws {
+        try await withState { state, ground in
+            state.settings.sandboxBackend = .off
+            #expect(command(state.launchPlan(for: session(.vibe, in: ground.work, flags: "")))?.hasPrefix("vibe --session-id") == true)
+            #expect(command(state.launchPlan(for: session(.claude, in: ground.work, flags: "")))?.hasPrefix("claude --session-id") == true)
+        }
+    }
+
+    // MARK: - Refusing
+
+    /// Everything in it could be changed.
+    @Test func homeFolderIsRefused() async throws {
+        try await withState { state, ground in
+            for folder in [ground.home, ground.root, "/"] {
+                #expect(reason(state.launchPlan(for: session(.pi, in: folder))).contains("home folder"), "\(folder)")
+            }
+        }
+    }
+
+    @Test(arguments: [
+        (AgentKind.codex, "--sandbox workspace-write"), (.codex, "-s read-only"), (.codex, "--sandbox=read-only"),
+        (.codex, "--full-auto"), (.codex, #"-c sandbox_mode="read-only""#),
+        (.claude, "--settings '{}'"), (.claude, "--settings=x.json"),
+    ])
+    func ownSandboxFlagsAreRefused(kind: AgentKind, flags: String) async throws {
+        try await withState { state, ground in
+            let reason = reason(state.launchPlan(for: session(kind, in: ground.work, flags: "--a " + flags)))
+            #expect(reason.contains("flags"), "\(reason)")
+            state.settings.sandboxBackend = .off
+            #expect(command(state.launchPlan(for: session(kind, in: ground.work, flags: flags))) != nil)
+        }
+    }
+
+    /// The sandbox starts a program. An alias is known to the shell alone.
+    @Test func anAliasIsRefused() async throws {
+        try await withState { state, ground in
+            state.agentEnvironment?.executables[.vibe] = nil
+            state.agentEnvironment?.shellOnly = [.vibe]
+            #expect(reason(state.launchPlan(for: session(.vibe, in: ground.work))).contains("alias"))
+        }
+    }
+
+    @Test func aFailedProofStartsNothing() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { "it leaks" }
+            state.sessions = [session(.pi, in: ground.work)]
+            let id = state.sessions[0].id
+            state.startSession(id)
+            // Apart: the compiler does not see a `try` that is only in a macro.
+            let happened = try await wait { state.terminalSessions[id]?.launchRefusal != nil }
+            #expect(happened)
+            #expect(state.terminalSessions[id]?.launchRefusal?.contains("it leaks") == true)
+            #expect(state.terminalSessions[id]?.isRunning == false)
+        }
+    }
+
+    // MARK: - Its files
+
+    @Test func profileIsPrivateAndRemoved() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            state.sessions = [session(.pi, in: ground.work)]
+            let id = state.sessions[0].id
+            let files = state.sandboxFiles(of: id)
+            state.startSession(id)
+            // Apart: the compiler does not see a `try` that is only in a macro.
+            let happened = try await wait { state.terminalSessions[id]?.isRunning == true }
+            #expect(happened)
+            for (path, mode) in [(files.profile, 0o600), (files.folder, 0o700), (files.temporary, 0o700)] {
+                #expect(try fm.attributesOfItem(atPath: path)[.posixPermissions] as? Int == mode, "\(path)")
+            }
+            #expect(try String(contentsOfFile: files.profile, encoding: .utf8) == state.sandboxProfile(for: state.sessions[0]).text)
+            state.closeSession(id: id, force: true)
+            #expect(!fm.fileExists(atPath: files.folder))
+            #expect(!fm.fileExists(atPath: files.temporary))
+        }
+    }
+
+    /// Its name can be guessed, and the folder around it is everybody's.
+    @Test func aPlantedTemporaryFolderIsNotUsed() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            let session = session(.pi, in: ground.work)
+            let temporary = state.sandboxFiles(of: session.id).temporary
+            try fm.createSymbolicLink(atPath: temporary, withDestinationPath: ground.home + "/Documents")
+            defer { unlink(temporary) }
+            #expect(await state.prepareSandbox(for: session) != nil)
+        }
+    }
+
+    // MARK: - What it may touch
+
+    @Test(arguments: AgentKind.all) func otherAgentsSignInsAreHidden(kind: AgentKind) async throws {
+        try await withState { state, ground in
+            let hidden = Set(state.sandboxProfile(for: session(kind, in: ground.work)).hidden.map { $0.dropFirst(ground.home.count + 1) })
+            let all: [AgentKind: Substring] = [
+                .claude: ".claude/.credentials.json", .codex: ".codex/auth.json", .vibe: ".vibe/.env",
+                .pi: ".pi/agent/auth.json", .opencode: ".local/share/opencode/auth.json",
+            ]
+            for (other, file) in all { #expect(hidden.contains(file) == (other != kind), "\(file)") }
+            #expect(hidden.isSuperset(of: [".ssh", ".config/canopy"]))
+        }
+    }
+
+    /// Tried for real, with the folders where the person moved them.
+    @Test(arguments: [
+        (AgentKind.claude, "CLAUDE_CONFIG_DIR", "settings.json"), (.codex, "CODEX_HOME", "config.toml"),
+        (.vibe, "VIBE_HOME", "config.toml"), (.pi, "PI_CODING_AGENT_DIR", "extensions/a.js"),
+    ])
+    func itsOwnSettingsAreProtected(kind: AgentKind, variable: String, settings: String) async throws {
+        try await withState { state, ground in
+            try ground.write("mine", to: "moved/" + settings)
+            state.agentEnvironment?.variables[variable] = ground.home + "/moved"
+            let profile = try ground.save(state.sandboxProfile(for: session(kind, in: ground.work)))
+            #expect(try await ground.run("echo a > ../moved/history && mkdir ../moved/sessions", in: profile).worked)
+            #expect(try await !ground.run("echo planted > ../moved/\(settings)", in: profile).worked)
+            #expect(ground.read("moved/" + settings) == "mine")
+        }
+    }
+
+    /// Otherwise an agent could prepare the whole folder, settings included, and
+    /// move it in before the real agent ever ran.
+    @Test func missingAgentFoldersAreMadeFirst() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            let session = session(.codex, in: ground.work)
+            #expect(await state.prepareSandbox(for: session) == nil)
+            defer { state.removeSandbox(of: session.id) }
+            let made = try fm.attributesOfItem(atPath: ground.home + "/.codex")
+            #expect(made[.posixPermissions] as? Int == 0o700)
+            let profile = state.sandboxFiles(of: session.id).profile
+            let planted = "mkdir p && echo planted > p/config.toml && "
+            #expect(try await !ground.run(planted + "mv ../.codex ../.codex2", in: profile).worked)
+            #expect(try await !ground.run("mkdir -p r/.codex && " + planted + "rmdir ../.codex && mv p ../.codex", in: profile).worked)
+        }
+    }
+
+    /// OpenCode gives up when it cannot make this one.
+    @Test func openCodesSettingsFolderIsThere() async throws {
+        try await withState { state, ground in
+            state.proveSandbox = { nil }
+            let session = session(.opencode, in: ground.work)
+            #expect(await state.prepareSandbox(for: session) == nil)
+            defer { state.removeSandbox(of: session.id) }
+            let profile = state.sandboxFiles(of: session.id).profile
+            let started = try await ground.run("mkdir -p ../.config/opencode", in: profile)
+            #expect(started.worked)
+            #expect(try await !ground.run("echo planted > ../.config/opencode/opencode.json", in: profile).worked)
+        }
+    }
+
+    @Test func aWorktreeCommitsButTheRepositoryStays() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            try ground.write("mine", to: "repo/file")
+            let profile = try ground.save(state.sandboxProfile(for: session(.pi, in: ground.work)))
+            #expect(try await ground.run("echo a > f && git add f && git commit -qm c", in: profile).worked)
+            for command in ["echo a > ../repo/file", "echo a > ../repo/.git/hooks/post-commit", "echo 'gitdir: /x' > .git", "git config a.b c"] {
+                #expect(try await !ground.run(command, in: profile).worked, "\(command)")
+            }
+        }
+    }
+
+    // MARK: - Which git folder
+
+    @Test func theGitFolderIsFound() async throws {
+        let ground = try SandboxGround()
+        try await ground.makeRepository()
+        try fm.createDirectory(atPath: ground.work + "/a/b", withIntermediateDirectories: true)
+        let git = ground.home + "/repo/.git"
+        #expect(SandboxRules.git(of: ground.home + "/repo") == .init(folder: git, own: git, pointer: nil))
+        for folder in [ground.work, ground.work + "/a/b"] {
+            #expect(SandboxRules.git(of: folder) == .init(folder: git, own: git + "/worktrees/work", pointer: ground.work + "/.git"))
+        }
+    }
+
+    /// An agent can write a `.git` in a folder that has none. At the next start
+    /// it must not have chosen what else it may change.
+    @Test func aPlantedGitFileGivesNothing() async throws {
+        let ground = try SandboxGround()
+        let target = ground.home + "/Documents"
+        try ground.write("../..", to: "Documents/worktrees/x/commondir")
+        for planted in ["gitdir: \(target)", "gitdir: \(target)/worktrees/x", "gitdir: ../Documents/worktrees/x", "nonsense"] {
+            try ground.write(planted, to: "work/.git")
+            #expect(SandboxRules.git(of: ground.work).folder == nil, "\(planted)")
+        }
+        try ground.write(ground.home + "/other/.git", to: "Documents/worktrees/x/gitdir")
+        try ground.write("gitdir: \(target)/worktrees/x", to: "work/.git")
+        #expect(SandboxRules.git(of: ground.work).folder == nil)
+        try fm.removeItem(atPath: ground.work + "/.git")
+        try fm.createSymbolicLink(atPath: ground.work + "/.git", withDestinationPath: target)
+        #expect(SandboxRules.git(of: ground.work).folder == nil)
+    }
+
+    // MARK: - Proof
+
+    @Test func theProofHoldsHere() async throws {
+        let ground = try SandboxGround()
+        #expect(await SandboxProof.failure(in: ground.root + "/p") == nil)
+        #expect(!fm.fileExists(atPath: ground.root + "/p"))
+    }
+
+    /// The same attempts with nothing forbidden: each is noticed.
+    @Test func theProofNoticesALeak() async throws {
+        let ground = try SandboxGround()
+        let found = try #require(await SandboxProof.failure(in: ground.root + "/p") { _ in "(version 1)\n(allow default)\n" })
+        for what in ["change a file", "read a hidden file", "reach another program", "stop another program", "change another app's settings"] {
+            #expect(found.contains(what), "\(what): \(found)")
+        }
+    }
+
+    @Test func aProfileMacOSRefusesIsAFailure() async throws {
+        let ground = try SandboxGround()
+        #expect(await SandboxProof.failure(in: ground.root + "/p") { _ in "(version 1)\n(allow nonsense)\n" } != nil)
+    }
+}

@@ -76,6 +76,11 @@ extension AppState {
         case .refuse(let reason):
             terminal.launchRefusal = reason
         case .run(let command, let assignedId):
+            if sandboxBackend(for: session) == .canopy, let reason = await prepareSandbox(for: session) {
+                terminal.launchRefusal = reason
+                return
+            }
+            guard current() != nil, terminalSessions[id] === terminal else { return removeSandbox(of: id) }
             // Save BEFORE the command is sent: a crash in between must not leave
             // the agent holding an id that Canopy has forgotten, which the next
             // launch would then collide with ("Session ID ... is already in use").
@@ -160,20 +165,83 @@ extension AppState {
             return .refuse("\(agent.displayName) is not installed. To install it, run:\n\(agent.installCommand)")
         }
 
-        let (command, assignedId): (String, String?)
+        var flags = effectiveFlags(for: session), sandbox = ""
+        if backend == .canopy {
+            switch confine(session, agent, flags: flags) {
+            case .refuse(let reason):
+                return .refuse(reason)
+            case .run(let own, let environment):
+                flags = own
+                sandbox = SandboxRules.launcher(files: sandboxFiles(of: session.id), environment: environment) + " "
+            }
+        }
+
+        var (command, assignedId): (String, String?)
         if agent.kind == .claude {
-            (command, assignedId) = claudeLaunchCommand(for: session)
+            (command, assignedId) = claudeLaunchCommand(for: session, flags: flags)
         } else {
             let (conversation, newId) = conversation(for: session, agent: agent)
             assignedId = newId
-            command = agent.command(
-                launcher: agent.executable, flags: agentFlags(for: session), conversation: conversation)
+            command = agent.command(launcher: agent.executable, flags: flags, conversation: conversation)
         }
+        command = sandbox + command
         // The command is typed. A newline in it would be the Return key.
         if command.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
             return .refuse("The flags or a folder name of this session contain a control character, such as a line break.")
         }
         return .run(command: command, assignedId: assignedId)
+    }
+
+    // MARK: - Canopy's sandbox
+
+    var sandboxRoot: String { configDir.appendingPath("v2/sandbox") }
+    func sandboxFiles(of id: UUID) -> SandboxFiles { SandboxFiles(id: id, in: sandboxRoot) }
+    func removeSandbox(of id: UUID) { sandboxFiles(of: id).remove() }
+
+    func sandboxProfile(for session: SessionInfo) -> SandboxProfile {
+        guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
+        return SandboxRules.profile(
+            agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
+            configDir: configDir, in: knownEnvironment)
+    }
+
+    private func confine(_ session: SessionInfo, _ agent: any AgentAdapter, flags: String) -> Confinement {
+        let folder = session.workingDirectory
+        if SandboxBackend.isUnsafeContainerWorkingDirectory(folder, home: knownEnvironment.home) {
+            return .refuse("Canopy's sandbox can't run in your home folder or above it, because an agent may change everything in its folder. Use a project folder, or turn the sandbox off.")
+        }
+        // A shell alone can run an alias, and the sandbox is not one.
+        if knownEnvironment.executables[agent.kind] == nil, knownEnvironment.shellOnly.contains(agent.kind) {
+            return .refuse("\(agent.displayName) is only an alias or a function in your shell, and the sandbox can start only programs. Install it, or turn the sandbox off.")
+        }
+        let repository = SandboxRules.git(of: folder).folder.map { ($0 as NSString).deletingLastPathComponent }
+        let folders = [SandboxBackend.realResolvedPath(folder)] + [repository].compactMap { $0 }
+        return agent.confinement(
+            flags: flags, folders: folders.reduce(into: []) { if !$0.contains($1) { $0.append($1) } },
+            temporary: sandboxFiles(of: session.id).temporary)
+    }
+
+    /// Writes what the command needs. Returns why the sandbox cannot be used.
+    func prepareSandbox(for session: SessionInfo) async -> String? {
+        if !isSandboxProven {
+            if let reason = await proveSandbox() {
+                return "Canopy's sandbox doesn't hold on this Mac, so \(session.agent.displayName) was not started. \(reason)"
+            }
+            isSandboxProven = true
+        }
+        do {
+            // Made now, or an agent could make them elsewhere, with settings in
+            // them, and move them in.
+            let own = Agents.adapter(for: session.agent)?.ownFiles(in: knownEnvironment)
+            for folder in (own?.state ?? []) + (own?.needed ?? []) {
+                try FileManager.default.createDirectory(
+                    atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            try sandboxFiles(of: session.id).write(sandboxProfile(for: session).text)
+            return nil
+        } catch {
+            return "Canopy could not set up the sandbox, so \(session.agent.displayName) was not started (\(error.localizedDescription))."
+        }
     }
 
     /// The conversation to open, and its id when Canopy chose it just now.
@@ -285,11 +353,11 @@ extension AppState {
         session.agent == .claude ? effectiveClaudeFlags(for: session) : agentFlags(for: session)
     }
 
-    func claudeCommand(for session: SessionInfo) -> String {
+    func claudeCommand(for session: SessionInfo, flags: String? = nil) -> String {
         let project = projects.first { $0.id == session.projectId }
         let extraMounts = extraMountPaths(for: session)
         return sandboxBackend(for: session).claudeCommand(
-            claudeFlags: effectiveClaudeFlags(for: session),
+            claudeFlags: flags ?? effectiveClaudeFlags(for: session),
             sbxFlags: project?.sbxFlags ?? settings.sbxFlags,
             containerImage: project?.containerImage ?? settings.containerImage,
             containerFlags: project?.containerFlags ?? settings.containerFlags,
@@ -305,7 +373,7 @@ extension AppState {
         let project = projects.first { $0.id == session.projectId }
         let backend = sandboxBackend(for: session)
         switch backend {
-        case .off, .claudeNative:
+        case .off, .canopy, .claudeNative:
             return nil
         case .appleContainer:
             guard !(project?.containerFlags ?? settings.containerFlags).contains("--name") else { return nil }
@@ -341,14 +409,14 @@ extension AppState {
     /// per-tab UUID -- so there is no new Codable field and no migration.
     /// Uniqueness is scoped per project directory, so reuse across worktrees
     /// is a non-issue.
-    func claudeLaunchCommand(for session: SessionInfo) -> (command: String, assignedId: String?) {
+    func claudeLaunchCommand(for session: SessionInfo, flags: String? = nil) -> (command: String, assignedId: String?) {
         let claude = ClaudeAdapter()
         // Not for sbx, whose session files live inside the microVM where Canopy
         // cannot see them. The Apple container backend mounts ~/.claude.
         let (conversation, assignedId) = sandboxBackend(for: session).supportsResume
             ? conversation(for: session, agent: claude) : (.new(id: nil), nil)
         let command = claude.command(
-            launcher: claudeCommand(for: session), flags: session.claudeNameFlag ?? "", conversation: conversation)
+            launcher: claudeCommand(for: session, flags: flags), flags: session.claudeNameFlag ?? "", conversation: conversation)
         return (command, assignedId)
     }
 }

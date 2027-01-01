@@ -129,7 +129,14 @@ final class AppState: ObservableObject {
     private let git = GitService()
 
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
-    private let configDir: String
+    let configDir: String
+
+    /// Why Canopy's sandbox cannot be used on this Mac, asked before the first
+    /// sandboxed session starts and again after a failure.
+    lazy var proveSandbox: () async -> String? = { [sandboxRoot] in
+        await SandboxProof.failure(in: sandboxRoot.appendingPath("proof-\(ProcessInfo.processInfo.processIdentifier)"))
+    }
+    var isSandboxProven = false
 
     static var defaultConfigDir: String {
         (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
@@ -992,6 +999,7 @@ final class AppState: ObservableObject {
         }
         terminalSessions[id]?.stop()
         terminalSessions.removeValue(forKey: id)
+        removeSandbox(of: id)
         closeSplitTerminal(for: id)
         sessionDiffStats.removeValue(forKey: id)
         sessionCommitsAhead.removeValue(forKey: id)

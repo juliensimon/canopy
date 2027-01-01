@@ -48,6 +48,17 @@ struct SandboxProfileTests {
         #expect(try await ground.run("mv other other2 && mkdir state/new && rmdir state/new", in: profile).worked)
     }
 
+    /// The same for a folder that is not there yet: it could be prepared
+    /// elsewhere, with the file in it, and moved in.
+    @Test func aMissingFolderAroundAProtectedFileCannotBeBroughtIn() async throws {
+        let ground = try SandboxGround()
+        try ground.write("planted", to: "work/p/settings.json")
+        let profile = try ground.save(SandboxProfile(writable: [ground.work], protected: [ground.work + "/state/deep/settings.json"]))
+        for command in ["mv p state", "ln -s p state", "mkdir state", "mkdir -p q/deep && mv q state"] {
+            #expect(try await !ground.run(command, in: profile).worked, "\(command)")
+        }
+    }
+
     /// Many people keep their settings elsewhere and link to them.
     @Test func linkedSettingsAreProtectedToo() async throws {
         let ground = try SandboxGround()

@@ -20,6 +20,8 @@ final class SandboxGround: @unchecked Sendable {
         let path = Self.base + "/" + UUID().uuidString.prefix(8)
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         root = SandboxBackend.realResolvedPath(path)
+        // This is inside Canopy's own repository. Nothing here may find it.
+        try "not a repository\n".write(toFile: root + "/.git", atomically: true, encoding: .utf8)
         for folder in ["work", "tmp", "Documents"] {
             try FileManager.default.createDirectory(atPath: home + "/" + folder, withIntermediateDirectories: true)
         }
@@ -61,7 +63,9 @@ final class SandboxGround: @unchecked Sendable {
         try write("[user]\nname = a\nemail = a@b.c\n[init]\ndefaultBranch = main\n", to: ".gitconfig")
         let made = try await run("""
             cd .. && git init -q repo && cd repo && git commit -q --allow-empty -m x && git worktree add -q ../work \
-            && mkdir -p .git/modules/sub/hooks && echo '[core]' > .git/modules/sub/config
+            && git worktree add -q --detach ../other \
+            && git init -q s && cd s && git commit -q --allow-empty -m x && cd .. && mkdir .git/modules && mv s/.git .git/modules/sub \
+            && mkdir ../work/sub && echo 'gitdir: ../../repo/.git/modules/sub' > ../work/sub/.git
             """)
         try #require(made.worked, "\(made.output)")
     }

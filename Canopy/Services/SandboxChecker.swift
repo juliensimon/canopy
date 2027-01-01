@@ -17,7 +17,7 @@ struct SandboxChecker {
     /// Checks that the given backend's tools are installed and ready.
     static func check(backend: SandboxBackend) async -> Status {
         switch backend {
-        case .off:
+        case .off, .canopy:
             return .available
         case .claudeNative:
             // Seatbelt is part of macOS -- "there is nothing to install".

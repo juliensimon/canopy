@@ -50,8 +50,8 @@ extension AgentKind {
 }
 
 extension SandboxBackend {
-    /// Until the others have a sandbox of their own.
-    func supports(_ agent: AgentKind) -> Bool { self == .off || agent == .claude }
+    /// The others are made for Claude.
+    func supports(_ agent: AgentKind) -> Bool { self == .off || self == .canopy || agent == .claude }
 }
 
 /// The choices for a new session that depend on each other.

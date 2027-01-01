@@ -11,6 +11,7 @@ import SwiftTerm
 ///     CANOPY_REAL_AGENTS=1 swift test --filter RealAgentTests
 ///     CANOPY_REAL_AGENTS=vibe,codex swift test --filter RealAgentTests
 ///
+/// `CANOPY_SANDBOX=1` does the same in Canopy's sandbox.
 /// `CANOPY_TRACE=1` prints each step, `CANOPY_KEEP=1` leaves the homes behind.
 @Suite("Real agents", .enabled(if: ProcessInfo.processInfo.environment["CANOPY_REAL_AGENTS"] != nil))
 @MainActor
@@ -20,6 +21,7 @@ struct RealAgentTests {
         let named = AgentKind.all.filter { names.contains($0.rawValue) }
         return named.isEmpty ? AgentKind.all : named
     }()
+    private nonisolated static let isSandboxed = ProcessInfo.processInfo.environment["CANOPY_SANDBOX"] != nil
     private static let isTraced = ProcessInfo.processInfo.environment["CANOPY_TRACE"] != nil
 
     private struct Setup {
@@ -158,7 +160,12 @@ struct RealAgentTests {
     }
 
     @Test(arguments: chosen) func wholeLife(kind: AgentKind) async throws {
-        let home = SandboxBackend.realResolvedPath(NSTemporaryDirectory()) + "/canopy-real-\(kind.rawValue)-\(UUID().uuidString.prefix(8))"
+        // A sandbox allows the temporary folders, so the home is not in one. Nor
+        // in the person's own home: Claude reads every CLAUDE.md on the way up.
+        let apart = "/Users/Shared/org.canopy.tests"
+        if Self.isSandboxed { try FileManager.default.createDirectory(atPath: apart, withIntermediateDirectories: true) }
+        let parent = SandboxBackend.realResolvedPath(Self.isSandboxed ? apart : NSTemporaryDirectory())
+        let home = parent + "/canopy-real-\(kind.rawValue)-\(UUID().uuidString.prefix(8))"
         let work = home + "/work"
         try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
         defer { remove(home) }
@@ -174,7 +181,9 @@ struct RealAgentTests {
         }
         let server = try await FakeModelServer()
         defer { server.stop() }
-        let setup = setup(kind, home: home, work: work, url: server.url)
+        var setup = setup(kind, home: home, work: work, url: server.url)
+        // It asks when its own sandbox is in the way, and that one is off here.
+        if Self.isSandboxed, kind == .codex { setup.asks = false }
         for (name, text) in setup.files {
             let file = home + "/" + name
             try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -199,12 +208,14 @@ struct RealAgentTests {
         let first = open()
         defer { first.stopAllSessions() }
         first.settings.agentFlags = [kind.rawValue: setup.flags]
+        first.settings.sandboxBackend = Self.isSandboxed ? .canopy : .off
         first.createSession(name: "one", directory: work, agent: kind)
         let id = try #require(first.sessions.first?.id)
         var tab = try await Tab(first, id, variables)
         try await start(tab)
         try await ask(tab, "first question alpha", setup, work)
         try await tab.wait("first conversation known") { tab.conversation != nil }
+        #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
         let alpha = try #require(tab.conversation)
         try await check(agent, alpha, work, environment, says: "first question alpha")
 
@@ -285,6 +296,7 @@ struct RealAgentTests {
             try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
         }
         #expect(throws: Never.self) { try files.removeItem(atPath: home) }
+        if Self.isSandboxed { rmdir((home as NSString).deletingLastPathComponent) }
     }
 
     /// Waits for the prompt, past the question whether the folder is trusted.

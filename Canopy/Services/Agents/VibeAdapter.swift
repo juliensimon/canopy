@@ -33,4 +33,12 @@ struct VibeAdapter: AgentAdapter {
         case .resume(let id): line(launcher, flags, "--resume \(id)")
         }
     }
+
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let folder = environment.folder(.vibe)
+        return AgentFiles(
+            state: [folder],
+            protected: ["config.toml", "hooks.toml", "skills", "tools", "agents", "prompts", "plugins"].map(folder.appendingPath),
+            credentials: [folder.appendingPath(".env")])
+    }
 }

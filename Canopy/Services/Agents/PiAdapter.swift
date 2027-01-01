@@ -53,4 +53,13 @@ struct PiAdapter: AgentAdapter {
         case .resume(let id): line(launcher, flags, "--session-id \(id)")
         }
     }
+
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let folder = environment.folder(.pi)
+        return AgentFiles(
+            state: [folder],
+            protected: ["settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin"]
+                .map(folder.appendingPath),
+            credentials: [folder.appendingPath("auth.json")])
+    }
 }

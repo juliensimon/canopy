@@ -39,7 +39,7 @@ enum SandboxRules {
     /// `xcrun_db` decides which compiler and git the whole Mac uses.
     static func temporary() -> (writable: [String], exceptPrefixes: [String]) {
         var writable = ["/private/tmp", "/private/var/tmp"]
-        var except = ["/private/tmp/claude-", "/private/tmp/tmux-", "/private/tmp/com.apple.launchd."]
+        var except = ["/private/tmp/canopy-", "/private/tmp/claude-", "/private/tmp/tmux-", "/private/tmp/com.apple.launchd."]
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         if confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0,
            let resolved = realpath(buffer, nil) {
@@ -49,5 +49,80 @@ enum SandboxRules {
             except.append(folder + "/xcrun_db")
         }
         return (writable, except)
+    }
+}
+
+// MARK: - One session
+
+extension SandboxRules {
+    /// What an agent in a folder may touch.
+    static func profile(
+        agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String, in environment: AgentEnvironment
+    ) -> SandboxProfile {
+        let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
+        let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
+        return SandboxProfile(
+            writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
+            writablePrefixes: own.statePrefixes,
+            temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
+            protected: own.protected + [git.pointer].compactMap { $0 },
+            hidden: secrets(home: environment.home) + [configDir] + others,
+            gitFolder: git.folder, ownGitFolder: git.own,
+            reachableSockets: [folder, files.temporary])
+    }
+
+    /// Variables that open doors the sandbox closes. Others stay: agents get
+    /// their own keys that way.
+    private static let dropped = [
+        "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    ]
+
+    /// What goes in front of an agent's command. The shell fills in the tab's
+    /// own terminal, which Canopy does not know before it starts.
+    static func launcher(files: SandboxFiles, environment: [String: String]) -> String {
+        let set = environment.merging(["TMPDIR": files.temporary]) { $1 }.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(SandboxBackend.shellSingleQuoted($0.value))" }
+        return ([#"/usr/bin/sandbox-exec -D TTY="$(tty)" -f"#, SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
+            + dropped.map { "-u \($0)" } + set).joined(separator: " ")
+    }
+
+    struct Git: Equatable {
+        /// Where commits go. It may be far from the session's folder.
+        var folder: String?
+        /// The part of it for this folder alone.
+        var own: String?
+        /// A worktree's `.git` file, which says where that is.
+        var pointer: String?
+    }
+
+    /// Read from the files, and with suspicion: an agent can write a `.git` in a
+    /// folder that has none, and would then choose what the next session may
+    /// change. A worktree counts only if its repository knows it.
+    static func git(of folder: String) -> Git {
+        func kind(_ path: String) -> mode_t? {
+            var found = stat()
+            return lstat(path, &found) == 0 ? found.st_mode & S_IFMT : nil
+        }
+        func line(_ path: String) -> String? {
+            guard kind(path) == S_IFREG, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func resolved(_ path: String, from folder: String) -> String {
+            SandboxBackend.realResolvedPath(path.hasPrefix("/") ? path : folder.appendingPath(path))
+        }
+
+        var place = SandboxBackend.realResolvedPath(folder)
+        while kind(place.appendingPath(".git")) == nil {
+            guard place.count > 1 else { return Git() }
+            place = (place as NSString).deletingLastPathComponent
+        }
+        let found = place.appendingPath(".git")
+        if kind(found) == S_IFDIR { return Git(folder: found, own: found) }
+        guard let pointer = line(found), pointer.hasPrefix("gitdir: ") else { return Git(pointer: found) }
+        let own = resolved(String(pointer.dropFirst("gitdir: ".count)), from: place)
+        guard let back = line(own.appendingPath("gitdir")), resolved(back, from: own) == found,
+              let common = line(own.appendingPath("commondir")).map({ resolved($0, from: own) }),
+              (own as NSString).deletingLastPathComponent == common.appendingPath("worktrees") else { return Git(pointer: found) }
+        return Git(folder: common, own: own, pointer: found)
     }
 }
