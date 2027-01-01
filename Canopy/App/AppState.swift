@@ -401,6 +401,12 @@ final class AppState: ObservableObject {
     /// reason its transcript is readable at all. `.dockerSbx` shares nothing of
     /// ~/.claude and is excluded.
     func adoptClaudeIdentities(_ agents: [ClaudeAgent]) {
+        // A guess gives way: whoever is in that conversation gets it below.
+        for i in sessions.indices where guessedConversations.contains(sessions[i].id)
+            && agents.contains(where: { isSame($0.sessionId, sessions[i].agentSessionId) }) {
+            guessedConversations.remove(sessions[i].id)
+            sessions[i].agentSessionId = nil
+        }
         for session in sessions where session.agent == .claude {
             let backend = currentSandbox(for: session)
             guard backend.reportsHostRegistryIdentity,
@@ -413,7 +419,7 @@ final class AppState: ObservableObject {
             guard case .one(let agent) = ClaudeAgentsService.agent(
                 forWorktree: session.workingDirectory, in: agents,
                 preferring: terminal.adoptedClaudeProcess, holding: session.agentSessionId
-            ), !isHeld(agent.sessionId, besides: session.id) else { continue }
+            ), !isHeld(agent.sessionId, besides: session.id), !isAnothers(agent, than: session.id) else { continue }
 
             // Fill in a missing id only -- never replace one we already have.
             // Overwriting would reintroduce exactly the hijack loadSessions
@@ -467,6 +473,16 @@ final class AppState: ObservableObject {
                 // same directory, which fails on pid or start time.
                 assignConversationId(agent.sessionId, to: session.id)
             }
+        }
+    }
+
+    /// Whether this Claude is in another tab: known as that tab's, or in front
+    /// there. With two tabs on one folder nothing else tells them apart.
+    private func isAnothers(_ agent: ClaudeAgent, than sessionId: UUID) -> Bool {
+        guard let process = agent.processIdentity else { return false }
+        return terminalSessions.contains { id, terminal in
+            id != sessionId && (terminal.adoptedClaudeProcess == process
+                || pid_t(exactly: process.pid).map { terminal.foreground() == .program($0) } == true)
         }
     }
 
@@ -1152,14 +1168,6 @@ final class AppState: ObservableObject {
     }
 
     func sendPrompt(_ prompt: SavedPrompt, to session: SessionInfo) {
-        // A shell would run it as commands, and a branch name that someone else
-        // chose can be in it. So only to a program that says it is an agent: the
-        // tab's shell is not the only one, there is also `ssh` or `sudo -s`.
-        guard let terminal = terminalSessions[session.id], terminal.agentInFront != nil else {
-            let needs = session.agent == .claude ? " Claude Code says so from version 2.1.295." : ""
-            report("No agent says it is running in “\(session.name)”, so the prompt was not sent.\(needs)")
-            return
-        }
         let project = projects.first(where: { $0.id == session.projectId })
         let dir = (session.workingDirectory as NSString).lastPathComponent
         let resolved = resolvePrompt(
@@ -1168,7 +1176,13 @@ final class AppState: ObservableObject {
             projectName: project?.name,
             dir: dir
         )
-        terminal.sendCommand(resolved, onlyTo: terminal.foreground())
+        // Only to a program that says it is an agent. A shell would run it as
+        // commands, and a branch name that someone else chose can be in it.
+        guard terminalSessions[session.id]?.sendPrompt(resolved) == true else {
+            let needs = session.agent == .claude ? " Claude Code says so from version 2.1.295." : ""
+            report("No agent says it is running in “\(session.name)”, so the prompt was not sent.\(needs)")
+            return
+        }
     }
 
     /// Finds a live session whose worktree is the same on-disk location as

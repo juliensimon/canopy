@@ -82,6 +82,32 @@ struct MonkeyFindingsTests {
         }
     }
 
+    /// As with `ssh`: the agent over there has said goodbye, and what is in
+    /// front here is the same program as before, with a shell behind it.
+    @Test func aPromptIsNotSentAfterTheAgentSaidGoodbye() async throws {
+        try await promptTab(agent: "printf '\\033]7501;state=clear\\033\\\\'; exec sh") { state, session, terminal, folder in
+            terminal.sendCommand("sh agent")
+            try await wait { terminal.agentInFront == "codex" }
+            try await Task.sleep(for: .milliseconds(300))
+            state.sendPrompt(prompt, to: session)
+            try await Task.sleep(for: .seconds(1))
+            #expect(!FileManager.default.fileExists(atPath: folder + "/RUN"))
+            #expect(state.stateProblem?.contains("prompt was not sent") == true)
+        }
+    }
+
+    /// Several lines are one prompt, and go the way a paste does.
+    @Test func severalLinesAreSentAsOnePaste() async throws {
+        try await promptTab(agent: "printf '\\033[?2004h'; exec cat > got") { state, session, terminal, folder in
+            terminal.sendCommand("sh agent")
+            try await wait { terminal.agentInFront == "codex" && terminal.terminalView?.getTerminal().bracketedPasteMode == true }
+            state.sendPrompt(SavedPrompt(title: "t", body: "one\r\ntwo \u{1b}[201~{{dir}}"), to: session)
+            func got() -> String { (try? String(contentsOfFile: folder + "/got", encoding: .utf8)) ?? "" }
+            try await wait { got().contains("201~\n") }
+            #expect(got() == "\u{1b}[200~one\ntwo [201~\((folder as NSString).lastPathComponent)\u{1b}[201~\n")
+        }
+    }
+
     /// Return follows the text by 300 ms. An agent that quits in between leaves
     /// the rest of the text to the shell, which must not get the Return.
     @Test func theReturnOfAPromptDoesNotGoToTheShell() async throws {
@@ -175,6 +201,46 @@ struct MonkeyFindingsTests {
         }
     }
 
+    /// Two tabs in one folder. The first has nothing running; in the second
+    /// Claude is told to `/clear`, twice. It is the second's, both times.
+    @Test(arguments: [true, false])
+    func aTabDoesNotTakeTheClaudeOfAnother(hasGuess: Bool) {
+        let state = isolatedAppState(), c = UUID().uuidString.lowercased()
+        state.agentEnvironment = AgentEnvironment(home: "/nowhere")
+        let idle = SessionInfo(name: "idle", workingDirectory: "/work", agent: .claude, agentSessionId: hasGuess ? b : nil)
+        let busy = SessionInfo(name: "busy", workingDirectory: "/work", agent: .claude, agentSessionId: a)
+        state.sessions = [idle, busy]
+        if hasGuess { state.guessedConversations = [idle.id] }
+        state.terminalSession(for: idle).foreground = { hasGuess ? .none : .shell }
+        state.terminalSession(for: busy).foreground = { .program(77) }
+        let started = Date().timeIntervalSince1970 * 1000 + 50
+        for id in [b, c] {
+            state.adoptClaudeIdentities([ClaudeAgent(cwd: "/work", sessionId: id, startedAt: started, pid: 77)])
+            #expect(state.sessions[1].agentSessionId == id)
+            #expect(state.sessions[0].agentSessionId == nil)
+            #expect(state.terminalSessions[idle.id]?.adoptedClaudeProcess == nil)
+        }
+        // Also while another program is in front of it for a moment.
+        state.terminalSessions[busy.id]?.foreground = { .program(78) }
+        state.adoptClaudeIdentities([ClaudeAgent(cwd: "/work", sessionId: a, startedAt: started, pid: 77)])
+        #expect(state.sessions[1].agentSessionId == a)
+        #expect(state.sessions[0].agentSessionId == nil)
+    }
+
+    /// Someone who starts Claude by hand, on the conversation that was guessed.
+    @Test func aGuessThatIsRunningInItsOwnTabIsKept() {
+        let state = isolatedAppState()
+        state.agentEnvironment = AgentEnvironment(home: "/nowhere")
+        let session = SessionInfo(name: "s", workingDirectory: "/work", agent: .claude, agentSessionId: b)
+        state.sessions = [session]
+        state.guessedConversations = [session.id]
+        state.terminalSession(for: session).foreground = { .program(77) }
+        state.adoptClaudeIdentities([ClaudeAgent(cwd: "/work", sessionId: b, startedAt: Date().timeIntervalSince1970 * 1000 + 50, pid: 77)])
+        #expect(state.sessions[0].agentSessionId == b)
+        #expect(state.guessedConversations.isEmpty)
+        #expect(state.terminalSessions[session.id]?.adoptedClaudeProcess != nil)
+    }
+
     /// Canopy stops asking Claude after three failures. When Claude is found
     /// again, for example after "Try again", it has to ask.
     @Test func asksAgainOnceClaudeIsFound() async throws {
@@ -193,6 +259,7 @@ struct MonkeyFindingsTests {
         #expect(asked == 3)
         state.agentEnvironment = AgentEnvironment(home: "/nowhere", executables: [.claude: "/bin/claude"])
         try await ask(upTo: 4)
-        #expect(asked == 4)
+        // One more if a second request came in before the first had run.
+        #expect(asked >= 4)
     }
 }

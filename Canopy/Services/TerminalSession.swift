@@ -59,6 +59,14 @@ final class TerminalSession: ObservableObject {
         return front == reporter && front != .shell ? reportedName : nil
     }
 
+    /// The program in front, if it is an agent that has not said goodbye. After
+    /// that, `ssh` or a script can still be there with a shell behind it.
+    private var agentReader: TerminalForeground? {
+        let front = foreground()
+        guard front == reporter, front != .shell, reportedName != nil, statusRecords.effective != nil else { return nil }
+        return front
+    }
+
     /// Set between an agent's goodbye and the shell prompt. What it prints in
     /// between ("Resume this session with…") is not work.
     private var agentIsLeaving = false
@@ -217,8 +225,8 @@ final class TerminalSession: ObservableObject {
         view.send(Array(text.utf8))
     }
 
-    /// - Parameter reader: no Return if something else reads the terminal by then.
-    func sendCommand(_ command: String, onlyTo reader: TerminalForeground? = nil) {
+    /// - Parameter agent: no Return if this one is not reading any more by then.
+    func sendCommand(_ command: String, onlyTo agent: TerminalForeground? = nil) {
         guard let view = terminalView else { return }
         let fd = view.process.childfd
         guard fd >= 0 else { return }
@@ -231,10 +239,20 @@ final class TerminalSession: ObservableObject {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
             // Re-check the view is still alive and on the same fd before writing Enter.
-            guard terminalView?.process.childfd == fd, reader == nil || reader == foreground() else { return }
+            guard terminalView?.process.childfd == fd, agent == nil || agent == agentReader else { return }
             noteReturnPressed()
             writeAll(fd: fd, bytes: [0x0D])
         }
+    }
+
+    /// Sends text to the agent in front, several lines as one paste. Without an
+    /// agent it does nothing and returns false: a shell would run the text.
+    func sendPrompt(_ text: String) -> Bool {
+        guard let view = terminalView, let agent = agentReader else { return false }
+        var text = WatchableTerminalView.pasteable(text)
+        if text.contains("\n"), view.getTerminal().bracketedPasteMode { text = "\u{1b}[200~" + text + "\u{1b}[201~" }
+        sendCommand(text, onlyTo: agent)
+        return true
     }
 
     private func writeAll(fd: Int32, bytes: [UInt8]) {

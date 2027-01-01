@@ -230,10 +230,13 @@ struct RealAgentTests {
         tab = try await Tab(second, id, variables)
         try await start(tab)
         tab.forget()
-        tab.terminal.sendCommand("third question gamma")
+        second.sendPrompt(SavedPrompt(title: "t", body: "third question\ngamma in {{dir}}"), to: try #require(second.sessions.first))
+        #expect(second.stateProblem == nil)
         try await tab.wait("third answer") { server.conversations.contains { $0.contains("gamma") } && tab.seen.contains(.justFinished) }
         let asked = try #require(server.conversations.last { $0.contains("gamma") })
         #expect(asked.contains("beta") && !asked.contains("alpha"))
+        // In one piece, and only once.
+        #expect(asked.contains("third question\ngamma in ") || asked.contains("third question\\ngamma in "), "\(asked.suffix(400))")
         #expect(tab.conversation == beta)
         try await close(second, tab)
     }
