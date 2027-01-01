@@ -875,7 +875,7 @@
 			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
 			requirement = {
 				kind = exactVersion;
-				version = 1.20.0;
+				version = 1.21.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

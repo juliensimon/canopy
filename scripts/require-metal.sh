@@ -2,7 +2,7 @@
 # Fails unless the Metal compiler can actually run.
 #
 # Xcode 26 and later do not bundle it -- it is a separately downloaded ~840 MB
-# component. SwiftTerm (pinned exactly at 1.20.0) resource-processes
+# component. SwiftTerm (pinned exactly at 1.21.0) resource-processes
 # Apple/Metal/Shaders.metal, so *both* `swift build` and `xcodebuild archive`
 # shell out to `metal`. Without it they die deep in the build log with
 # "cannot execute tool 'metal' due to missing Metal Toolchain".
