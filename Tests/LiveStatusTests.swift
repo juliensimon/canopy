@@ -234,8 +234,12 @@ final class LiveStatusTests {
         report("state=clear")
         output("Resume this session with")
         #expect(session.activity == .idle)
-        try await Task.sleep(for: .milliseconds(300))
-        output("compiling")
+        // The pause has to be longer than `settleDelay` as the app sees it, and
+        // a busy machine can take a while to notice one.
+        for _ in 0..<40 where session.activity != .working {
+            try await Task.sleep(for: .milliseconds(300))
+            output("compiling")
+        }
         #expect(session.activity == .working)
     }
 

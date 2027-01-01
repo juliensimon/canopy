@@ -21,7 +21,11 @@ struct MainWindow: View {
                     // Content with crossfade
                     ZStack {
                         if let activeSession = appState.activeSession {
-                            TerminalInsetView(session: activeSession, appState: appState)
+                            TerminalInsetView(
+                                session: activeSession,
+                                terminalSession: appState.terminalSession(for: activeSession),
+                                appState: appState
+                            )
                                 .id(activeSession.id)
                                 .transition(.opacity)
                         } else if appState.showActivity {
@@ -218,8 +222,16 @@ struct SessionView: View {
                     // A daemon that stopped after the project was configured (e.g. a
                     // reboot) would otherwise surface a cryptic runtime error in the
                     // terminal instead of an actionable hint.
+                    if backend == .appleContainer {
+                        terminalSession.containerName = SandboxBackend.containerName(for: session.id)
+                    }
                     Task { @MainActor in
                         let status = await SandboxChecker.check(backend: backend)
+                        if status == .available, let name = terminalSession.containerName {
+                            // One left by a crash would keep its agent going,
+                            // and its name would stop this one from starting.
+                            _ = await SandboxChecker.succeeds("container stop \(name)")
+                        }
                         try? await Task.sleep(for: .milliseconds(500))
                         guard !Task.isCancelled else { return }
                         terminalSession.sendCommand(
@@ -235,6 +247,10 @@ struct SessionView: View {
 /// Optionally shows a split terminal pane below the main terminal.
 struct TerminalInsetView: View {
     let session: SessionInfo
+    /// Passed in, because this view outlives its session by the length of the
+    /// fade-out, and asking `appState` for a closed session's terminal makes a
+    /// new one.
+    let terminalSession: TerminalSession
     @ObservedObject var appState: AppState
     @State private var showBranchLabel = true
 
@@ -270,7 +286,7 @@ struct TerminalInsetView: View {
             if appState.showTerminalSearch {
                 VStack {
                     TerminalSearchBar(
-                        terminalSession: appState.terminalSession(for: session),
+                        terminalSession: terminalSession,
                         isVisible: $appState.showTerminalSearch,
                         initialQuery: appState.terminalSearchQuery
                     )
@@ -293,7 +309,7 @@ struct TerminalInsetView: View {
     private var mainTerminal: some View {
         SessionView(
             session: session,
-            terminalSession: appState.terminalSession(for: session)
+            terminalSession: terminalSession
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(

@@ -117,7 +117,7 @@ enum SandboxBackend: String, Codable {
     /// `disableAltScreen`: containers don't inherit the host PTY environment,
     /// so the alternate-screen opt-out (see `CanopySettings.disableAltScreen`)
     /// must be injected as a `--env` flag here.
-    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool) -> String {
+    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool, containerName: String? = nil) -> String {
         var parts: [String]
         let flags = claudeFlags.trimmingCharacters(in: .whitespaces)
         switch self {
@@ -167,6 +167,9 @@ enum SandboxBackend: String, Codable {
             if disableAltScreen {
                 run += " --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
             }
+            if let containerName, !containerFlags.contains("--name") {
+                run += " --name \(containerName)"
+            }
             run += #" --volume "$PWD":"$PWD""#
             for path in extraMountPaths {
                 // Mount the path git recorded: macOS /tmp-style symlinks must
@@ -205,6 +208,12 @@ enum SandboxBackend: String, Codable {
             parts.append(flags)
         }
         return parts.joined(separator: " ")
+    }
+
+    /// What a session's container is called, so that Canopy can stop it. Left
+    /// out when the person's own container flags name it.
+    static func containerName(for sessionId: UUID) -> String {
+        "canopy-\(sessionId.uuidString.lowercased())"
     }
 
     /// Whether a sandboxed container session may run in this directory.

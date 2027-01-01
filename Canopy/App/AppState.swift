@@ -836,7 +836,8 @@ final class AppState: ObservableObject {
             containerImage: project?.containerImage ?? settings.containerImage,
             containerFlags: project?.containerFlags ?? settings.containerFlags,
             extraMountPaths: extraMounts,
-            disableAltScreen: settings.disableAltScreen
+            disableAltScreen: settings.disableAltScreen,
+            containerName: SandboxBackend.containerName(for: session.id)
         )
     }
 
@@ -1048,18 +1049,20 @@ final class AppState: ObservableObject {
     }
 
     func performCloseSession(id: UUID) {
-        terminalSessions[id]?.stop()
-        terminalSessions.removeValue(forKey: id)
-        closeSplitTerminal(for: id)
-        sessionDiffStats.removeValue(forKey: id)
-        sessionCommitsAhead.removeValue(forKey: id)
-        sessionPRCount.removeValue(forKey: id)
+        // The session goes first. Its terminal would be made again by any redraw
+        // that still finds the session, and `withAnimation` forces one.
         withAnimation(.easeOut(duration: 0.25)) {
             sessions.removeAll { $0.id == id }
             if activeSessionId == id {
                 activeSessionId = sessions.last?.id
             }
         }
+        terminalSessions[id]?.stop()
+        terminalSessions.removeValue(forKey: id)
+        closeSplitTerminal(for: id)
+        sessionDiffStats.removeValue(forKey: id)
+        sessionCommitsAhead.removeValue(forKey: id)
+        sessionPRCount.removeValue(forKey: id)
         pendingCloseSessionId = nil
         saveSessions()
     }

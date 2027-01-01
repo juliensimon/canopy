@@ -107,6 +107,15 @@ final class TerminalSession: ObservableObject {
         self.disableAltScreen = disableAltScreen
     }
 
+    private var hasStopped = false
+
+    /// The VM this tab's agent runs in, when it runs in one. Ending the
+    /// `container` command in the terminal does not end the VM.
+    var containerName: String?
+
+    /// Replaced in tests.
+    var stopContainer: (String) -> Void = { SandboxChecker.stopContainer(named: $0) }
+
     func start(frame: CGRect) -> LocalProcessTerminalView {
         if let existing = terminalView {
             return existing
@@ -117,6 +126,10 @@ final class TerminalSession: ObservableObject {
         }, onDataReceived: { [weak self] data in
             self?.handleOutputData(data)
         })
+
+        // A closed session's view can be drawn again while it fades out. That
+        // must not open a new shell, which nothing would ever close.
+        guard !hasStopped else { return view }
 
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = NSColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1.0)
@@ -265,6 +278,9 @@ final class TerminalSession: ObservableObject {
     }
 
     func stop() {
+        hasStopped = true
+        if let containerName { stopContainer(containerName) }
+        containerName = nil
         if let process = terminalView?.process { Self.hangUp(process) }
         terminalView?.terminate()
         terminalView = nil
