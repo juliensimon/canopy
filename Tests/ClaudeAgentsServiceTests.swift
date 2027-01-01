@@ -210,35 +210,31 @@ struct ClaudeAgentsServiceTests {
 
     // MARK: - fetch (the impure edge)
 
-    /// Runs the real subprocess path: shell resolution, spawn, watchdog,
-    /// drain-before-wait, and parse. Deliberately tolerant of the outcome,
-    /// because it legitimately differs by machine -- a developer box has
-    /// `claude` on PATH and gets an array, a CI runner does not and gets nil.
-    /// What it pins is that BOTH are handled: no hang, no crash, and never a
-    /// half-decoded entry.
-    @Test func fetchCompletesAndReturnsNilOrWellFormedAgents() async {
-        let started = Date()
-        let result = await ClaudeAgentsService.fetch()
-        let elapsed = Date().timeIntervalSince(started)
-
-        // The watchdog terminates at 5s; anything beyond that means it hung.
-        #expect(elapsed < 15, "fetch() took \(elapsed)s -- watchdog did not fire")
-
-        guard let agents = result else { return }   // claude not installed: valid
-        for agent in agents {
-            #expect(!agent.cwd.isEmpty)
-            #expect(!agent.sessionId.isEmpty)
-        }
+    /// Runs a stand-in for `claude`, so the answer does not depend on the machine.
+    private func fetch(_ script: String, variables: [String: String] = [:]) async throws -> [ClaudeAgent]? {
+        let path = NSTemporaryDirectory() + "canopy-claude-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try ("#!/bin/sh\n" + script).write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o755)
+        return await ClaudeAgentsService.fetch(claudePath: path, variables: variables)
     }
 
-    /// Second call must be cheap: the resolved claude path is cached, so this
-    /// exercises the cache-hit branch rather than re-resolving through a
-    /// login shell.
-    @Test func fetchIsRepeatableAndUsesTheCachedPath() async {
-        _ = await ClaudeAgentsService.fetch()
-        let started = Date()
-        _ = await ClaudeAgentsService.fetch()
-        #expect(Date().timeIntervalSince(started) < 15)
+    @Test func fetchRunsClaudeAndDecodesItsAnswer() async throws {
+        let agents = try await fetch(#"[ "$*" = "agents --json" ] && echo "[{\"cwd\":\"$CLAUDE_CONFIG_DIR\",\"sessionId\":\"a\"}]""#,
+                                     variables: ["CLAUDE_CONFIG_DIR": "/elsewhere"])
+        #expect(agents?.map(\.cwd) == ["/elsewhere"])
+    }
+
+    @Test func fetchThatFailsIsNotAnEmptyAnswer() async throws {
+        #expect(try await fetch("echo '[]'; exit 1") == nil)
+        #expect(try await fetch("echo 'unknown command'") == nil)
+        #expect(await ClaudeAgentsService.fetch(claudePath: "/nowhere/claude") == nil)
+    }
+
+    /// More than a pipe holds.
+    @Test func fetchReadsALongAnswer() async throws {
+        let agents = try await fetch(#"printf '['; i=0; while [ $i -lt 3000 ]; do printf '{"cwd":"/tmp/some/folder","sessionId":"%s"},' $i; i=$((i+1)); done; printf '{"cwd":"/","sessionId":"last"}]'"#)
+        #expect(agents?.count == 3001)
     }
 
     // MARK: - Review findings

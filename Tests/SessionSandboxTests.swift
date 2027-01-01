@@ -89,7 +89,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo":"/Users/x/dev/repo""#))
+        #expect(state.claudeCommand(for: session).contains("--volume '/Users/x/dev/repo:/Users/x/dev/repo'"))
     }
 
     @Test func nonWorktreeSessionGetsNoRepoMount() {
@@ -104,7 +104,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo""#))
+        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
     }
 
     @Test func worktreeSessionAtRepoPathDoesNotDoubleMount() {
@@ -121,7 +121,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains(#"--volume "/Users/x/dev/repo""#))
+        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
     }
 
     // MARK: - Per-session Claude flags

@@ -203,68 +203,52 @@ struct SessionView: View {
     @ObservedObject var terminalSession: TerminalSession
 
     var body: some View {
-        TerminalContentView(session: terminalSession)
-            .onAppear {
-                guard !terminalSession.hasCompletedSetup else { return }
-                terminalSession.hasCompletedSetup = true
-
-                terminalSession.onProcessExit = { sessionId in
-                    appState.closeSession(id: sessionId, force: true)
-                }
-
-                // Auto-start Claude Code if enabled.
-                let project = appState.projects.first { $0.id == session.projectId }
-                let shouldStart = project?.shouldAutoStartClaude(globalSettings: appState.settings)
-                    ?? appState.settings.autoStartClaude
-                if shouldStart {
-                    let backend = appState.sandboxBackend(for: session)
-                    // Mounting $HOME overlaps the ~/.claude mounts and breaks
-                    // the VM (silently empty workdir, or an unkillable hang).
-                    if backend == .appleContainer,
-                       SandboxBackend.isUnsafeContainerWorkingDirectory(session.workingDirectory) {
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(500))
-                            guard !Task.isCancelled else { return }
-                            terminalSession.sendCommand(
-                                "echo '⚠️  Canopy: Apple container sessions cannot run in your home directory (or above it) -- the ~/.claude mounts would overlap. Use a project directory, or turn the sandbox off for this session.'"
-                            )
-                        }
-                        return
-                    }
-                    // Flag selection (assign vs resume, and the validation
-                    // behind it) lives in AppState so it can be tested.
-                    let launch = appState.claudeLaunchCommand(for: session)
-                    // Persist BEFORE the command is sent below: a crash in
-                    // between must not leave claude holding a session ID that
-                    // Canopy has forgotten, which the next launch would then
-                    // collide with ("Session ID ... is already in use").
-                    if let assignedId = launch.assignedId {
-                        appState.assignClaudeSessionId(assignedId, to: session.id)
-                    }
-                    let launchCommand = launch.command
-                    // Preflight the sandbox before launching. SandboxChecker.check
-                    // is nonisolated, so awaiting it from this MainActor task runs
-                    // its blocking subprocess off the main actor while the UI stays
-                    // responsive -- no detached task or cross-actor capture needed.
-                    // A daemon that stopped after the project was configured (e.g. a
-                    // reboot) would otherwise surface a cryptic runtime error in the
-                    // terminal instead of an actionable hint.
-                    terminalSession.vm = appState.vm(for: session)
-                    Task { @MainActor in
-                        let status = await SandboxChecker.check(backend: backend)
-                        if status == .available, let vm = terminalSession.vm {
-                            // One left by a crash would keep its agent going,
-                            // and its name can stop this one from starting.
-                            _ = await SandboxChecker.succeeds(vm.stopCommand)
-                        }
-                        try? await Task.sleep(for: .milliseconds(500))
-                        guard !Task.isCancelled else { return }
-                        terminalSession.sendCommand(
-                            SandboxBackendUI.launchCommand(for: status, command: launchCommand)
-                        )
-                    }
-                }
+        Group {
+            if let reason = terminalSession.launchRefusal {
+                LaunchRefusedView(
+                    reason: reason,
+                    tryAgain: { appState.retrySession(session.id) },
+                    close: { appState.closeSession(id: session.id, force: true) }
+                )
+            } else if terminalSession.terminalView != nil {
+                TerminalContentView(session: terminalSession)
+            } else {
+                Color.black
             }
+        }
+        .onAppear { appState.startSession(session.id) }
+    }
+}
+
+/// Takes the place of a terminal that Canopy would not start.
+private struct LaunchRefusedView: View {
+    let reason: String
+    let tryAgain: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("This session did not start")
+                .font(.headline)
+            Text(reason)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .frame(maxWidth: 460)
+            HStack {
+                Button("Close Tab", action: close)
+                Button("Try Again", action: tryAgain)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -544,7 +528,7 @@ private struct ProjectQuickLaunchView: View {
                     ProjectLaunchRow(
                         project: project,
                         onSession: {
-                            appState.createSession(directory: project.repositoryPath)
+                            appState.createSession(directory: project.repositoryPath, projectId: project.id)
                         },
                         onWorktree: {
                             appState.worktreeSheetProjectId = project.id

@@ -513,7 +513,9 @@ struct ProjectDetailView: View {
 
     /// Creates a session in an existing worktree directory (no git worktree add).
     private func resumeWorktree(_ wt: WorktreeInfo) {
-        appState.openWorktreeSession(project: project, worktreePath: wt.path, branch: wt.branch)
+        // Started here, because only the tab in front is ever shown.
+        appState.startSession(
+            appState.openWorktreeSession(project: project, worktreePath: wt.path, branch: wt.branch))
     }
 
     // MARK: - Helpers

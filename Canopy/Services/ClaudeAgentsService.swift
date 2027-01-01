@@ -128,76 +128,18 @@ enum ClaudeAgentsService {
         }
     }
 
-    /// Cached absolute path to `claude`, resolved through a login shell.
-    /// `nonisolated(unsafe)` matches the shared-formatter precedent in
-    /// ClaudeSessionFinder: only one fetch runs at a time.
-    private nonisolated(unsafe) static var cachedClaudePath: String?
-    /// Cache the FAILURE too. Without this, a claude exposed only as a shell
-    /// function or alias (which `isExecutableFile` rightly rejects) makes every
-    /// fetch spawn two login shells instead of one, the precise cost this
-    /// resolution exists to avoid.
-    private nonisolated(unsafe) static var didAttemptClaudePathResolution = false
-
-    private static func resolvedClaudePath() async -> String? {
-        // Re-check the cached path is still executable. claude auto-updates
-        // and can be moved or removed while Canopy runs; a stale path would
-        // fail every fetch, and consecutive failures stop Canopy from asking
-        // for the rest of the session. A stale entry re-opens the resolution.
-        if let cached = cachedClaudePath {
-            if FileManager.default.isExecutableFile(atPath: cached) { return cached }
-            cachedClaudePath = nil
-            didAttemptClaudePathResolution = false
-        }
-        // Nothing cached and we already tried: don't spawn a login shell every
-        // time only to fail the same way.
-        if didAttemptClaudePathResolution { return nil }
-        didAttemptClaudePathResolution = true
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: SandboxChecker.loginShell())
-        process.arguments = ["-ilc", "command -v claude"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        guard (try? process.run()) != nil else { return nil }
-        // Same watchdog as fetch(): a hung rc file must not wedge the
-        // refresh, and this process is spawned before fetch()'s own watchdog.
-        let watchdog = DispatchWorkItem { [weak process] in
-            if process?.isRunning == true { process?.terminate() }
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: watchdog)
-        let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-        process.waitUntilExit()
-        watchdog.cancel()
-        guard process.terminationStatus == 0 else { return nil }
-
-        let path = String(decoding: data, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty, FileManager.default.isExecutableFile(atPath: path) else { return nil }
-        cachedClaudePath = path
-        return path
-    }
-
     /// Runs `claude agents --json` and decodes it. Returns nil on any failure,
     /// which callers treat as "no data", not as "no sessions".
     ///
     /// ONE invocation for ALL sessions -- deliberately no
     /// `--cwd`. At ~0.3 s per call, filtering per worktree would cost
     /// 0.3 × N for data a single call already contains.
-    static func fetch() async -> [ClaudeAgent]? {
+    static func fetch(claudePath: String, variables: [String: String] = [:]) async -> [ClaudeAgent]? {
         let process = Process()
-        // Resolve claude through a login shell ONCE, then invoke it directly.
-        // The GUI PATH is not the shell PATH (claude is usually only on PATH
-        // via .zshrc), but re-sourcing the rc files costs ~0.1 s of the
-        // 0.33 s per call for a path that does not change.
-        if let path = await resolvedClaudePath() {
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = ["agents", "--json"]
-        } else {
-            process.executableURL = URL(fileURLWithPath: SandboxChecker.loginShell())
-            process.arguments = ["-ilc", "claude agents --json"]
-        }
+        process.executableURL = URL(fileURLWithPath: claudePath)
+        process.arguments = ["agents", "--json"]
+        // Without the user's CLAUDE_CONFIG_DIR it would list another registry.
+        process.environment = ProcessInfo.processInfo.environment.merging(variables) { $1 }
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice

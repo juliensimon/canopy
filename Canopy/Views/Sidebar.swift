@@ -113,7 +113,10 @@ struct Sidebar: View {
             }
             Button("Cancel", role: .cancel) { projectToClose = nil }
         } message: {
-            Text("Remove \"\(projectToClose?.name ?? "")\" from the sidebar? The repository and its worktrees on disk are not affected.")
+            let open = appState.sessions.filter { $0.projectId == projectToClose?.id }.map(\.name)
+            Text("Remove \"\(projectToClose?.name ?? "")\" from the sidebar? "
+                + (open.isEmpty ? "" : "This also closes \(open.joined(separator: ", ")). ")
+                + "The repository and its worktrees on disk are not affected.")
         }
         .alert("Rename Session", isPresented: Binding(
             get: { renameSession != nil },
@@ -392,7 +395,7 @@ struct Sidebar: View {
     // MARK: - Helpers
 
     private func sandboxBackend(_ session: SessionInfo) -> SandboxBackend {
-        appState.sandboxBackend(for: session)
+        appState.currentSandbox(for: session)
     }
 
     private func projectColorFor(_ session: SessionInfo) -> Color {

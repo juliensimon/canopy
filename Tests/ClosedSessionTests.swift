@@ -68,6 +68,7 @@ struct ClosedSessionTests {
     @Test("A stopped terminal never starts another shell")
     func stoppedTerminalStaysStopped() async throws {
         let terminal = TerminalSession(id: UUID(), workingDirectory: NSTemporaryDirectory())
+        terminal.environment = { ["HOME=\(NSTemporaryDirectory())", "PATH=/usr/bin:/bin", "TERM=xterm-256color"] }
         let frame = CGRect(x: 0, y: 0, width: 800, height: 400)
         #expect(terminal.start(frame: frame).process.shellPid > 0)
         terminal.stop()

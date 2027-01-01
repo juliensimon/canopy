@@ -1,0 +1,48 @@
+import Foundation
+
+/// What Canopy needs to know about one agent: how to launch it, which ids it
+/// accepts, and where its files are. Everything else treats the five alike.
+protocol AgentAdapter: Sendable {
+    var kind: AgentKind { get }
+    var displayName: String { get }
+    /// The command, as typed.
+    var executable: String { get }
+    /// Shown to the user. Canopy never installs an agent.
+    var installCommand: String { get }
+
+    /// The id to give a new conversation. Nil when the agent picks its own.
+    func newConversationId(for session: UUID) -> String?
+    /// Ids come from saved files and from what programs print, and end up in a
+    /// command typed into a shell.
+    func isValidId(_ id: String) -> Bool
+    /// Nil when it does not matter, because the agent creates a missing
+    /// conversation under the id it is given.
+    func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool?
+    /// - Parameter launcher: what starts the agent, sandbox included.
+    func command(launcher: String, flags: String, conversation: Conversation) -> String
+}
+
+enum Conversation: Equatable, Sendable {
+    case new(id: String?)
+    case resume(id: String)
+}
+
+extension AgentAdapter {
+    func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
+
+    /// Joins the parts of a command that are there.
+    func line(_ parts: String?...) -> String {
+        parts.compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
+enum Agents {
+    static let all: [any AgentAdapter] = [
+        ClaudeAdapter(), CodexAdapter(), VibeAdapter(), PiAdapter(), OpenCodeAdapter(),
+    ]
+
+    /// Nil for an agent this version does not know.
+    static func adapter(for kind: AgentKind) -> (any AgentAdapter)? {
+        all.first { $0.kind == kind }
+    }
+}

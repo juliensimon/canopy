@@ -41,6 +41,25 @@ struct ClaudeSessionFinderTests {
         #expect(dir.hasSuffix("/.claude/projects/-Users-x-my-proj-v2--beta-"))
     }
 
+    /// JavaScript replaces UTF-16 units, and an emoji is two.
+    @Test func emojiBecomesTwoDashes() {
+        #expect(ClaudeSessionFinder.projectDirectory(for: "/x/a🌲b").hasSuffix("/projects/-x-a--b"))
+        #expect(ClaudeSessionFinder.projectDirectory(for: "/x/aéb").hasSuffix("/projects/-x-a-b"))
+    }
+
+    /// Claude cuts a long name at 200 characters and adds a hash of its own.
+    @Test func longNamesAreFoundByTheirStart() throws {
+        let claude = NSTemporaryDirectory() + "canopy-claude-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: claude) }
+        let folder = "/" + String(repeating: "abcdefghi/", count: 25)
+        let start = String(repeating: "-abcdefghi", count: 20)
+        try FileManager.default.createDirectory(atPath: claude + "/projects/\(start)-1x2y3z", withIntermediateDirectories: true)
+        #expect(ClaudeSessionFinder.projectDirectory(for: folder, claudeFolder: claude) == claude + "/projects/\(start)-1x2y3z")
+        // Two folders could be meant. Neither is better than the wrong one.
+        try FileManager.default.createDirectory(atPath: claude + "/projects/\(start)-9z", withIntermediateDirectories: true)
+        #expect(!FileManager.default.fileExists(atPath: ClaudeSessionFinder.projectDirectory(for: folder, claudeFolder: claude)))
+    }
+
     @Test func resolvesTmpLikeClaudeCwd() throws {
         // Claude's process.cwd() yields /private/tmp/... for /tmp paths;
         // the encoding must match or the lookup misses.

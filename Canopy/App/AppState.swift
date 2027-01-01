@@ -105,6 +105,10 @@ final class AppState: ObservableObject {
     /// When true, session mutations skip saving (app is terminating).
     var isTerminating = false
 
+    /// Which agents are installed. Nil until the shell has been asked.
+    @Published var agentEnvironment: AgentEnvironment?
+    var environmentLoad: Task<AgentEnvironment, Never>?
+
     private let git = GitService()
 
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
@@ -305,7 +309,16 @@ final class AppState: ObservableObject {
     // MARK: - Claude Session Identity
 
     /// Replaced in tests.
-    var fetchClaudeAgents: () async -> [ClaudeAgent]? = { await ClaudeAgentsService.fetch() }
+    lazy var fetchClaudeAgents: () async -> [ClaudeAgent]? = { [weak self] in
+        guard let self else { return nil }
+        var environment = await loadAgentEnvironment()
+        // Claude updates itself and can move while Canopy runs.
+        if let path = environment.executables[.claude], !FileManager.default.isExecutableFile(atPath: path) {
+            environment = await loadAgentEnvironment(again: true)
+        }
+        guard let path = environment.executables[.claude] else { return nil }
+        return await ClaudeAgentsService.fetch(claudePath: path, variables: environment.variables)
+    }
 
     private var identityRefresh: Task<Void, Never>?
     private var identityRefreshRequested = false
@@ -323,8 +336,8 @@ final class AppState: ObservableObject {
     /// one is running share a single follow-up.
     func refreshClaudeIdentities(for sessionId: UUID) {
         guard Date() >= identityPausedUntil,
-              let session = sessions.first(where: { $0.id == sessionId }),
-              sandboxBackend(for: session).reportsHostRegistryIdentity else { return }
+              let session = sessions.first(where: { $0.id == sessionId }), session.agent == .claude,
+              currentSandbox(for: session).reportsHostRegistryIdentity else { return }
         guard identityRefresh == nil else {
             identityRefreshRequested = true
             return
@@ -362,8 +375,8 @@ final class AppState: ObservableObject {
     /// reason its transcript is readable at all. `.dockerSbx` shares nothing of
     /// ~/.claude and is excluded.
     func adoptClaudeIdentities(_ agents: [ClaudeAgent]) {
-        for session in sessions {
-            let backend = sandboxBackend(for: session)
+        for session in sessions where session.agent == .claude {
+            let backend = currentSandbox(for: session)
             guard backend.reportsHostRegistryIdentity,
                   let terminal = terminalSessions[session.id] else { continue }
 
@@ -706,7 +719,7 @@ final class AppState: ObservableObject {
 
     /// Creates a plain session in the given directory.
     /// Auto-names tabs as "reponame-branchname" when inside a git repo.
-    func createSession(name: String? = nil, directory: String? = nil) {
+    func createSession(name: String? = nil, directory: String? = nil, projectId: UUID? = nil) {
         let workDir = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
         let index = sessions.count + 1
 
@@ -717,7 +730,10 @@ final class AppState: ObservableObject {
             finalName = "Session \(index)"
         }
 
-        let session = SessionInfo(name: finalName, workingDirectory: workDir, agent: settings.defaultAgent)
+        let project = projects.first { $0.id == projectId }
+        let session = SessionInfo(
+            name: finalName, workingDirectory: workDir, projectId: project?.id,
+            agent: project?.agent ?? settings.defaultAgent)
         withAnimation(.easeOut(duration: 0.25)) {
             if tabSortMode == .manual {
                 sessions.append(session)
@@ -760,9 +776,11 @@ final class AppState: ObservableObject {
     /// `agent`, `sandboxBackend` and `agentFlags` nil = inherit project/global,
     /// like everywhere else. For flags, nil ("inherit") and "" ("no flags")
     /// are deliberately different values.
-    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, agent: AgentKind? = nil, agentFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) {
+    @discardableResult
+    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, agent: AgentKind? = nil, agentFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) -> UUID {
         let agent = agent ?? project.agent ?? settings.defaultAgent
-        let sessionId = agent == .claude ? ClaudeSessionFinder.findLatestSessionId(for: worktreePath) : nil
+        let sessionId = agent == .claude ? ClaudeSessionFinder.findLatestSessionId(
+            for: worktreePath, claudeFolder: agentEnvironment?.folder(.claude) ?? ClaudeSessionFinder.standardClaudeFolder) : nil
         let session = SessionInfo(
             name: branch ?? "session",
             workingDirectory: worktreePath,
@@ -776,179 +794,7 @@ final class AppState: ObservableObject {
         )
         sessions.append(session)
         saveSessions()
-    }
-
-    /// Resolves the sandbox backend for a session:
-    /// session override → project override → global setting.
-    func sandboxBackend(for session: SessionInfo) -> SandboxBackend {
-        if let override = session.sandboxBackend {
-            return override
-        }
-        if let project = projects.first(where: { $0.id == session.projectId }) {
-            return project.resolvedSandboxBackend(globalSettings: settings)
-        }
-        return settings.sandboxBackend
-    }
-
-    /// Builds the claude command for a session. The backend comes from the
-    /// per-session resolution above; flags and image resolve through the
-    /// normal project → global chain.
-    ///
-    /// Worktree sessions additionally mount the project's main repository:
-    /// the worktree's `.git` file points there, so git inside the container
-    /// is broken without it. Only for real worktrees -- a worktree is never
-    /// inside the repo, so the mounts can't overlap (overlapping virtiofs
-    /// mounts are silently dropped or hang the VM).
-    /// Host paths a session needs mounted beyond its own working directory.
-    ///
-    /// Worktree sessions get the project's MAIN repository: a worktree's
-    /// `.git` file points there, so without it every git operation inside a
-    /// sandbox fails. Only for real worktrees, and never when it resolves to
-    /// the working directory itself -- overlapping mounts are silently
-    /// dropped or hang the VM.
-    func extraMountPaths(for session: SessionInfo) -> [String] {
-        guard session.worktreePath != nil,
-              let repoPath = projects.first(where: { $0.id == session.projectId })?.repositoryPath,
-              // /tmp vs /private/tmp spellings of the same directory must not
-              // produce a duplicate mount.
-              SandboxBackend.realResolvedPath(repoPath)
-                  != SandboxBackend.realResolvedPath(session.workingDirectory)
-        else { return [] }
-        return [repoPath]
-    }
-
-    /// Every flag the session actually launches with, including the ones
-    /// Canopy injects rather than the user configuring them.
-    ///
-    /// This is what Session Info shows. `agentFlags` alone would
-    /// under-report: a worktree session also gets `--add-dir <main repo>`,
-    /// so the sheet could read "None" for a command that carries flags.
-    func effectiveClaudeFlags(for session: SessionInfo) -> String {
-        // Mounting the main repo fixes the filesystem, but Claude Code's own
-        // tool boundary is cwd-scoped independently of what is mounted:
-        // verified on CLI 2.1.224, reading a main-repo file from a worktree
-        // session under `--permission-mode manual` is refused outright.
-        var flags = agentFlags(for: session)
-        // Not with sbx, which starts Claude without permission checks. There
-        // the flag only makes Claude ask, at every start and with "No" chosen,
-        // whether to trust the folder.
-        guard sandboxBackend(for: session) != .dockerSbx else { return flags }
-        for path in extraMountPaths(for: session) {
-            let resolved = SandboxBackend.realResolvedPath(path)
-            if !resolved.isEmpty {
-                flags += " --add-dir \(SandboxBackend.shellSingleQuoted(resolved))"
-            }
-        }
-        return flags
-    }
-
-    func claudeCommand(for session: SessionInfo) -> String {
-        let project = projects.first { $0.id == session.projectId }
-        let extraMounts = extraMountPaths(for: session)
-        return sandboxBackend(for: session).claudeCommand(
-            claudeFlags: effectiveClaudeFlags(for: session),
-            sbxFlags: project?.sbxFlags ?? settings.sbxFlags,
-            containerImage: project?.containerImage ?? settings.containerImage,
-            containerFlags: project?.containerFlags ?? settings.containerFlags,
-            extraMountPaths: extraMounts,
-            disableAltScreen: settings.disableAltScreen,
-            vmName: vm(for: session)?.name
-        )
-    }
-
-    /// The VM this session's agent runs in, which ends only when Canopy stops
-    /// it. nil when there is none, or when the person's own flags name it.
-    func vm(for session: SessionInfo) -> SessionVM? {
-        let project = projects.first { $0.id == session.projectId }
-        let backend = sandboxBackend(for: session)
-        switch backend {
-        case .off, .claudeNative:
-            return nil
-        case .appleContainer:
-            guard !(project?.containerFlags ?? settings.containerFlags).contains("--name") else { return nil }
-            return SessionVM(backend: backend, name: SandboxBackend.containerName(for: session.id))
-        case .dockerSbx:
-            guard !(project?.sbxFlags ?? settings.sbxFlags).contains("--name") else { return nil }
-            // A second tab on the same folder gets its own, because stopping
-            // a sandbox ends every agent in it.
-            let taken = terminalSessions.filter { $0.key != session.id }.compactMap { $0.value.vm?.name }
-            let first = SandboxBackend.dockerSandboxName(for: session.workingDirectory)
-            var name = first, count = 1
-            while taken.contains(name) { count += 1; name = "\(first)-\(count)" }
-            return SessionVM(backend: backend, name: name)
-        }
-    }
-
-    /// The full command used to launch `claude` for a session, plus the
-    /// Claude session ID this call newly assigned (nil when none was).
-    ///
-    /// This lived inside a SwiftUI `.onAppear`, where it could not be tested.
-    /// It also carries three rules that are easy to get wrong:
-    ///
-    /// 1. `--session-id` and `--resume` are mutually exclusive absent
-    ///    `--fork-session`, so exactly one is emitted.
-    /// 2. Reusing a session ID in the same project directory aborts the CLI
-    ///    ("Session ID <id> is already in use"). An app restart re-runs this
-    ///    path with the same persisted `SessionInfo.id`, so once an id is
-    ///    known the flags must swap to `--resume`.
-    /// 3. `claudeSessionId` is decoded straight from sessions.json and gets
-    ///    interpolated into a shell command. The discovery path validates it
-    ///    as a UUID; this one must too, or a junk value reaches the shell.
-    ///
-    /// The id is seeded from `SessionInfo.id` -- already a stable persisted
-    /// per-tab UUID -- so there is no new Codable field and no migration.
-    /// Uniqueness is scoped per project directory, so reuse across worktrees
-    /// is a non-issue.
-    func claudeLaunchCommand(for session: SessionInfo) -> (command: String, assignedId: String?) {
-        var command = claudeCommand(for: session)
-        let backend = sandboxBackend(for: session)
-        var assignedId: String?
-
-        // Skipped for sbx -- its session files live inside the microVM, where
-        // `transcriptExists` cannot see them.
-        // The Apple container backend mounts ~/.claude from the host.
-        if backend.supportsResume {
-            if let existing = session.agentSessionId, UUID(uuidString: existing) != nil,
-               Self.transcriptExists(for: session, claudeSessionId: existing) {
-                command += " --resume \(existing)"
-            } else {
-                if let junk = session.agentSessionId {
-                    NSLog("Canopy: discarding unusable claudeSessionId %@ for session %@",
-                          junk, session.id.uuidString)
-                }
-                // Seeded from SessionInfo.id so no new Codable field is
-                // needed -- but only while that id is still free. If its
-                // transcript already exists (an earlier launch used it, and
-                // the persisted id has since moved on) reusing it would abort
-                // with "Session ID ... is already in use".
-                let seed = session.id.uuidString
-                let fresh = Self.transcriptExists(for: session, claudeSessionId: seed)
-                    ? UUID().uuidString
-                    : seed
-                command += " --session-id \(fresh)"
-                assignedId = fresh
-            }
-        }
-
-        if let nameFlag = session.claudeNameFlag {
-            command += " \(nameFlag)"
-        }
-        return (command, assignedId)
-    }
-
-    /// Whether the transcript an id names actually exists on disk.
-    ///
-    /// `claude --resume <unknown-id>` prints "No conversation found with
-    /// session ID: <id>" and exits, so the tab never starts claude at all.
-    /// Canopy can bank an unusable id by its own hand: the id is persisted
-    /// before the command is sent, but a failed sandbox preflight echoes a
-    /// warning INSTEAD of running claude, so nothing ever creates the session.
-    /// Mirrors the check TranscriptSheet.computeJSONLPath already makes.
-    private static func transcriptExists(for session: SessionInfo, claudeSessionId: String) -> Bool {
-        FileManager.default.fileExists(atPath: ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: session.workingDirectory,
-            sessionId: claudeSessionId
-        ))
+        return session.id
     }
 
     /// Records an assigned Claude session ID. Must be called before the
@@ -971,19 +817,6 @@ final class AppState: ObservableObject {
             activeSessionContext = nil
             Task { await refreshActiveSessionContext() }
         }
-    }
-
-    /// The flags a session's agent runs with: session → project → global,
-    /// mirroring sandboxBackend(for:). `??` and not a blank check -- a session
-    /// that explicitly sets "" means "no flags", which differs from inheriting.
-    ///
-    /// This is only the configured chain. Canopy also injects flags of its
-    /// own (`--add-dir` for Claude worktree sessions), so what a session actually
-    /// launches with is `effectiveClaudeFlags(for:)` -- use that for display.
-    func agentFlags(for session: SessionInfo) -> String {
-        let project = projects.first { $0.id == session.projectId }
-        let agent = session.agent.rawValue
-        return session.agentFlags ?? project?.agentFlags[agent] ?? settings.agentFlags[agent] ?? ""
     }
 
     func createWorktreeSession(
@@ -1196,7 +1029,10 @@ final class AppState: ObservableObject {
         )
     }
 
+    /// Closes the project's sessions with it. Without their project they would
+    /// leave the sidebar and lose its sandbox setting, but keep running.
     func removeProject(id: UUID) {
+        for session in sessions where session.projectId == id { performCloseSession(id: session.id) }
         projects.removeAll { $0.id == id }
         saveProjects()
     }

@@ -258,7 +258,7 @@ struct SettingsTests {
             claudeFlags: "", sbxFlags: "", containerImage: "img", containerFlags: "",
             extraMountPaths: [dir], disableAltScreen: true
         )
-        #expect(command.contains(#"--volume "/private\#(dir)":"/private\#(dir)""#))
+        #expect(command.contains("--volume '/private\(dir):/private\(dir)'"))
     }
 
     @Test func unsafeContainerWorkingDirectories() {

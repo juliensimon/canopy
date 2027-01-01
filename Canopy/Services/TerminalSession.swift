@@ -26,6 +26,13 @@ final class TerminalSession: ObservableObject {
     private let maxRawOutputSize = 500_000
 
     var hasCompletedSetup = false
+    /// Why this tab started nothing, in words for the user.
+    @Published var launchRefusal: String?
+    /// The sandbox this tab was started in. Nil until then.
+    var runningSandbox: SandboxBackend?
+    /// What the shell is given. Replaced in tests, which would otherwise type
+    /// into the user's own shell history.
+    lazy var environment: () -> [String] = { [weak self] in self?.buildEnvironment() ?? [] }
     var onProcessExit: ((UUID) -> Void)?
     /// Called after every change, with `agentStatus` already up to date.
     var onActivityChange: ((UUID, _ old: SessionActivity, _ new: SessionActivity) -> Void)?
@@ -160,7 +167,7 @@ final class TerminalSession: ObservableObject {
         view.startProcess(
             executable: shell,
             args: ["-l"],
-            environment: buildEnvironment(),
+            environment: environment(),
             execName: shell,
             currentDirectory: workingDirectory
         )

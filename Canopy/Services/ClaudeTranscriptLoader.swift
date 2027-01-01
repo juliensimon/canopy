@@ -143,8 +143,11 @@ enum ClaudeTranscriptLoader {
     /// Returns the on-disk JSONL path for a (working directory, session id)
     /// pair. Routes through `ClaudeSessionFinder.projectDirectory(for:)` to
     /// share the one path-encoding implementation.
-    static func sessionFilePath(workingDirectory: String, sessionId: String) -> String {
-        let projectDir = ClaudeSessionFinder.projectDirectory(for: workingDirectory)
+    static func sessionFilePath(
+        workingDirectory: String, sessionId: String,
+        claudeFolder: String = ClaudeSessionFinder.standardClaudeFolder
+    ) -> String {
+        let projectDir = ClaudeSessionFinder.projectDirectory(for: workingDirectory, claudeFolder: claudeFolder)
         return (projectDir as NSString).appendingPathComponent("\(sessionId).jsonl")
     }
 

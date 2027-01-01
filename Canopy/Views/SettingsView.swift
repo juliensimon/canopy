@@ -393,7 +393,9 @@ struct SettingsView: View {
                 }
             }
             .task {
-                claudeVersion = await ClaudeVersionChecker.hostVersion()
+                if let path = await appState.loadAgentEnvironment().executables[.claude] {
+                    claudeVersion = await ClaudeVersionChecker.hostVersion(claudePath: path)
+                }
                 versionChecked = true
             }
 

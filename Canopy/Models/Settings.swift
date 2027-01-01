@@ -40,6 +40,9 @@ enum SandboxBackend: String, Codable {
         #"{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}"#
     }
 
+    /// Runs the agent in a virtual machine, which brings its own copy of it.
+    var usesVM: Bool { self == .dockerSbx || self == .appleContainer }
+
     /// Human-readable name, so the four sandbox pickers and Session Info
     /// stop each carrying their own copy of these strings -- that duplication
     /// is why `.claudeNative` reached only two of the four pickers.
@@ -187,7 +190,9 @@ enum SandboxBackend: String, Codable {
                 // resolve or the in-container path won't match .git contents.
                 let resolved = Self.realResolvedPath(path)
                 if !resolved.isEmpty {
-                    run += #" --volume "\#(resolved)":"\#(resolved)""#
+                    // Single quotes: in double ones a folder named `$(…)`
+                    // would be run by the shell this is typed into.
+                    run += " --volume \(Self.shellSingleQuoted("\(resolved):\(resolved)"))"
                 }
             }
             // .gitconfig is read-only: a sandboxed agent writing an alias or

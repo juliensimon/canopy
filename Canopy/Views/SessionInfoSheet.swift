@@ -23,7 +23,7 @@ struct SessionInfoSheet: View {
                 // per-session overridable and were invisible once the session
                 // was running, so a tab could be less sandboxed than the user
                 // believed with no way to check.
-                infoRow("Sandbox", appState.sandboxBackend(for: session).displayName)
+                infoRow("Sandbox", appState.currentSandbox(for: session).displayName)
                 infoRow("Claude Flags", flagsDescription)
 
                 if let branch = session.branchName {

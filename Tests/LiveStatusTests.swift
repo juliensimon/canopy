@@ -19,6 +19,8 @@ final class LiveStatusTests {
 
     init() {
         session = TerminalSession(id: UUID(), workingDirectory: NSTemporaryDirectory())
+        // Not the user's own shell: what is typed would end up in its history.
+        session.environment = { ["HOME=\(NSTemporaryDirectory())", "PATH=/usr/bin:/bin", "TERM=xterm-256color"] }
         session.onActivityChange = { [weak self] _, _, new in self?.changes.append(new) }
         session.onOutputSettled = { [weak self] _ in self?.settled += 1 }
     }
