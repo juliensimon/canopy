@@ -49,6 +49,16 @@ final class TerminalSession: ObservableObject {
     /// front: an agent that was killed never clears its status, and one that
     /// was suspended never repeats it when it comes back.
     private var reporter: TerminalForeground = .none
+    /// What the reporter calls itself, and the conversation it says it is on.
+    private var reportedName: String?
+    private(set) var reportedConversationId: String?
+
+    /// The name of the agent reading the terminal now, if it has given one.
+    var agentInFront: String? {
+        let front = foreground()
+        return front == reporter && front != .shell ? reportedName : nil
+    }
+
     /// Set between an agent's goodbye and the shell prompt. What it prints in
     /// between ("Resume this session with…") is not work.
     private var agentIsLeaving = false
@@ -386,15 +396,35 @@ final class TerminalSession: ObservableObject {
         if front != reporter, front != .shell || reporter == .none {
             statusRecords = AgentStatusRecords()
             reporter = front
+            reportedName = nil
+            reportedConversationId = nil
         }
 
         agentIsLeaving = report == .clear(id: "")
         statusRecords.apply(report)
         if agentStatus == nil { conversationMayHaveChanged = true }
+        let wasWorking = agentStatus?.state == .working
+        if case .update(let id, let status) = report { noteReporter(id: id, status) }
         show(statusRecords.effective)
+        // Codex and Pi create a conversation during its first turn. Claude has
+        // one from the start, and asking it means starting a program.
+        if wasWorking, agentStatus?.state != .working, reportedName != ClaudeAdapter().reportedName {
+            conversationMayHaveChanged = true
+        }
         // A turn can end with no visible text after the report.
         if agentStatus?.state != .working { restartSettleTimer() }
         return nil
+    }
+
+    private func noteReporter(id: String, _ status: AgentStatus) {
+        if let name = status.app { reportedName = name }
+        // OpenCode names its conversation here. Codex uses the same field for
+        // other things, such as `startup/trust`.
+        let openCode = OpenCodeAdapter()
+        if status.app == openCode.reportedName, openCode.isValidId(id), id != reportedConversationId {
+            reportedConversationId = id
+            conversationMayHaveChanged = true
+        }
     }
 
     /// Shows the reported status while the program it came from is in front,

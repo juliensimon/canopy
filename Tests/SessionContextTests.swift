@@ -426,7 +426,7 @@ struct SessionContextAppStateTests {
         let state = AppState(configDir: configDir)
         state.createSession(name: "ctx", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
-        state.assignClaudeSessionId(agentSessionId, to: state.sessions[0].id)
+        state.assignConversationId(agentSessionId, to: state.sessions[0].id)
 
         await state.refreshActiveSessionContext()
 
@@ -471,7 +471,7 @@ struct SessionContextAppStateTests {
         let state = AppState(configDir: configDir)
         state.createSession(name: "pending", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[0].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[0].id)
 
         await state.refreshActiveSessionContext()
 
@@ -508,7 +508,7 @@ struct SessionContextAppStateTests {
             model: "claude-opus-5", effort: "high", contextTokens: 400_000
         )
 
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[0].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[0].id)
 
         #expect(state.activeSessionContext == nil)
     }
@@ -527,7 +527,7 @@ struct SessionContextAppStateTests {
         let shown = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 1_234)
         state.activeSessionContext = shown
 
-        state.assignClaudeSessionId(UUID().uuidString, to: state.sessions[1].id)
+        state.assignConversationId(UUID().uuidString, to: state.sessions[1].id)
 
         #expect(state.activeSessionContext == shown)
     }
@@ -548,7 +548,7 @@ struct SessionContextAppStateTests {
         let tab = state.sessions[0].id
         state.activeSessionId = tab
         let before = UUID().uuidString
-        state.assignClaudeSessionId(before, to: tab)
+        state.assignConversationId(before, to: tab)
 
         let stale = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 402_326)
         state.applySessionContext(stale, readFor: tab, transcript: before)
@@ -556,7 +556,7 @@ struct SessionContextAppStateTests {
 
         // /clear: same tab, new transcript.
         let afterClear = UUID().uuidString
-        state.assignClaudeSessionId(afterClear, to: tab)
+        state.assignConversationId(afterClear, to: tab)
 
         // The read that started before the re-key now lands.
         state.applySessionContext(stale, readFor: tab, transcript: before)
@@ -587,7 +587,7 @@ struct SessionContextAppStateTests {
         let first = state.sessions[0].id
         let second = state.sessions[1].id
         let transcript = UUID().uuidString
-        state.assignClaudeSessionId(transcript, to: first)
+        state.assignConversationId(transcript, to: first)
         let context = SessionContext(model: "claude-opus-5", effort: "high", contextTokens: 1000)
 
         // A read that completes while its own session is still active applies.

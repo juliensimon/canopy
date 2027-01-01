@@ -75,7 +75,7 @@ extension AppState {
             // Save BEFORE the command is sent: a crash in between must not leave
             // the agent holding an id that Canopy has forgotten, which the next
             // launch would then collide with ("Session ID ... is already in use").
-            if let assignedId { assignClaudeSessionId(assignedId, to: id) }
+            if let assignedId { assignConversationId(assignedId, to: id) }
             let backend = sandboxBackend(for: session)
             terminal.runningSandbox = backend
             terminal.vm = vm(for: session)

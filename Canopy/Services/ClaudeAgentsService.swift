@@ -106,7 +106,8 @@ enum ClaudeAgentsService {
     static func agent(
         forWorktree worktree: String,
         in agents: [ClaudeAgent],
-        preferring preferred: ClaudeProcessIdentity? = nil
+        preferring preferred: ClaudeProcessIdentity? = nil,
+        holding conversation: String? = nil
     ) -> Match {
         let target = SandboxBackend.realResolvedPath(worktree)
         guard !target.isEmpty else { return .none }
@@ -122,9 +123,13 @@ enum ClaudeAgentsService {
             // Exactly one of them being ours resolves it. Two would mean the
             // registry reported one process twice, which is not something to
             // guess through.
-            guard let preferred else { return .ambiguous }
-            let ours = matches.filter { $0.processIdentity == preferred }
-            return ours.count == 1 ? .one(ours[0]) : .ambiguous
+            let ours = matches.filter { preferred != nil && $0.processIdentity == preferred }
+            if ours.count == 1 { return .one(ours[0]) }
+            // The conversation this tab was started with.
+            let holding = matches.filter { conversation != nil && $0.sessionId == conversation }
+            if holding.count == 1 { return .one(holding[0]) }
+            let here = matches.filter { SandboxBackend.realResolvedPath($0.cwd) == target }
+            return here.count == 1 ? .one(here[0]) : .ambiguous
         }
     }
 

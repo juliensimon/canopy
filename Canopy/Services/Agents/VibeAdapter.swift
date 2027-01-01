@@ -16,6 +16,14 @@ struct VibeAdapter: AgentAdapter {
         (environment.folder(.vibe) as NSString).appendingPathComponent("logs/session/unified/\(id.lowercased())")
     }
 
+    /// It locks the conversation it is on: `logs/session/active/<id>.lock`.
+    func conversationId(openFiles: [String]) -> String? {
+        let locked = Set(openFiles.filter { $0.contains("/active/") && $0.hasSuffix(".lock") }
+            .map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+            .filter(isValidId))
+        return locked.count == 1 ? locked.first : nil
+    }
+
     func command(launcher: String, flags: String, conversation: Conversation) -> String {
         switch conversation {
         case .new(let id): line(launcher, flags, id.map { "--session-id \($0)" })

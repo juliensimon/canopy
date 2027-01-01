@@ -5,6 +5,7 @@ struct ClaudeAdapter: AgentAdapter {
     let displayName = "Claude"
     let executable = "claude"
     let installCommand = "brew install --cask claude-code"
+    let reportedName = "claude-code"
 
     /// The tab's own id, already stable and saved.
     func newConversationId(for session: UUID) -> String? { session.uuidString }

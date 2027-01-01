@@ -41,7 +41,7 @@ struct ConfigIsolationGuardTests {
     /// An earlier version of this test paired `AppState()` with a list of
     /// write calls -- `createSession(`, `saveSessions(` and so on -- and would
     /// have missed most of them. Persistence is frequently a side effect the
-    /// call site does not mention: `renameSession` and `assignClaudeSessionId`
+    /// call site does not mention: `renameSession` and `assignConversationId`
     /// end in `saveSessions()`, `updateProject` in `saveProjects()`,
     /// `openWorktreeSession` in `saveSessions()`. Any such list is a snapshot
     /// of today's API that silently stops covering tomorrow's, so the rule is

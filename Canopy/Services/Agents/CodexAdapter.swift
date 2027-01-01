@@ -27,6 +27,28 @@ struct CodexAdapter: AgentAdapter {
         return nil
     }
 
+    /// After `/new` it holds both files open, and the newest is current. Names
+    /// start with the time, so they sort by it.
+    func conversationId(openFiles: [String]) -> String? {
+        openFiles
+            .filter { ($0 as NSString).lastPathComponent.hasPrefix("rollout-") && $0.hasSuffix(".jsonl") }
+            .sorted { ($0 as NSString).lastPathComponent > ($1 as NSString).lastPathComponent }
+            .first { !Self.isHelper($0) }
+            .map { String($0.dropLast(".jsonl".count).suffix(36)) }
+            .flatMap { isValidId($0) ? $0 : nil }
+    }
+
+    /// `/review` and the helpers Codex starts have conversations of their own.
+    static func isHelper(_ rollout: String) -> Bool {
+        struct Line: Decodable {
+            struct Payload: Decodable { let thread_source: String? }
+            let payload: Payload?
+        }
+        guard let first = JSONLines.first(of: rollout),
+              let source = (try? JSONDecoder().decode(Line.self, from: first))?.payload?.thread_source else { return false }
+        return source != "user"
+    }
+
     func command(launcher: String, flags: String, conversation: Conversation) -> String {
         switch conversation {
         case .new: line(launcher, flags)

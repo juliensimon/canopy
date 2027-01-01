@@ -199,7 +199,7 @@ struct ClaudeAgentsServiceTests {
     @Test func twoAgentsInSameCwdIsAmbiguous() {
         let match = ClaudeAgentsService.agent(forWorktree: "/tmp/wt", in: [
             agent(cwd: "/tmp/wt", sessionId: "a"),
-            agent(cwd: "/tmp/wt/sub", sessionId: "b"),
+            agent(cwd: "/tmp/wt", sessionId: "b"),
         ])
         #expect(match == .ambiguous)
     }

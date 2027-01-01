@@ -86,7 +86,7 @@ struct AgentReconciliationTests {
 
         state.adoptClaudeIdentities([
             agent(cwd: "/tmp/wt-c", sessionId: "a"),
-            agent(cwd: "/tmp/wt-c/sub", sessionId: "b"),
+            agent(cwd: "/tmp/wt-c", sessionId: "b"),
         ])
 
         #expect(state.sessions[0].agentSessionId == nil)

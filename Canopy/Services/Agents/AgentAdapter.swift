@@ -10,6 +10,9 @@ protocol AgentAdapter: Sendable {
     /// Shown to the user. Canopy never installs an agent.
     var installCommand: String { get }
 
+    /// What it calls itself in its status reports.
+    var reportedName: String { get }
+
     /// The id to give a new conversation. Nil when the agent picks its own.
     func newConversationId(for session: UUID) -> String?
     /// Ids come from saved files and from what programs print, and end up in a
@@ -18,6 +21,13 @@ protocol AgentAdapter: Sendable {
     /// Nil when it does not matter, because the agent creates a missing
     /// conversation under the id it is given.
     func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool?
+    /// The conversation an agent is on, from the files it has open.
+    func conversationId(openFiles: [String]) -> String?
+    /// Conversations started in `folder` after `start`, and after `current` was
+    /// last written to. Only for an agent that gives no other sign.
+    func newConversationIds(
+        folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
+    ) -> [String]
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
 }
@@ -28,6 +38,12 @@ enum Conversation: Equatable, Sendable {
 }
 
 extension AgentAdapter {
+    var reportedName: String { kind.rawValue }
+    func conversationId(openFiles: [String]) -> String? { nil }
+    func newConversationIds(
+        folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
+    ) -> [String] { [] }
+
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
 
     /// Joins the parts of a command that are there.

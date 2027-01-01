@@ -237,7 +237,7 @@ final class AppState: ObservableObject {
             self?.notify(kind, for: sessionId, ifStill: new)
         }
         ts.onOutputSettled = { [weak self] sessionId in
-            self?.refreshClaudeIdentities(for: sessionId)
+            self?.refreshConversation(for: sessionId)
         }
         terminalSessions[sessionInfo.id] = ts
         return ts
@@ -320,6 +320,15 @@ final class AppState: ObservableObject {
         return await ClaudeAgentsService.fetch(claudePath: path, variables: environment.variables)
     }
 
+    /// Which files a terminal's programs have open. Replaced in tests.
+    var openFiles: (pid_t) -> [String] = OpenFiles.paths(inGroup:)
+
+    /// Another agent in front has said so. An old Claude says nothing.
+    private func mayBeClaude(_ terminal: TerminalSession?) -> Bool {
+        guard let name = terminal?.agentInFront else { return true }
+        return name == ClaudeAdapter().reportedName
+    }
+
     private var identityRefresh: Task<Void, Never>?
     private var identityRefreshRequested = false
     private var identityFailures = 0
@@ -337,7 +346,8 @@ final class AppState: ObservableObject {
     func refreshClaudeIdentities(for sessionId: UUID) {
         guard Date() >= identityPausedUntil,
               let session = sessions.first(where: { $0.id == sessionId }), session.agent == .claude,
-              currentSandbox(for: session).reportsHostRegistryIdentity else { return }
+              currentSandbox(for: session).reportsHostRegistryIdentity,
+              mayBeClaude(terminalSessions[sessionId]) else { return }
         guard identityRefresh == nil else {
             identityRefreshRequested = true
             return
@@ -378,7 +388,7 @@ final class AppState: ObservableObject {
         for session in sessions where session.agent == .claude {
             let backend = currentSandbox(for: session)
             guard backend.reportsHostRegistryIdentity,
-                  let terminal = terminalSessions[session.id] else { continue }
+                  let terminal = terminalSessions[session.id], mayBeClaude(terminal) else { continue }
 
             // Ambiguous means two claudes under one directory (a split
             // terminal, or one the user started by hand). Canopy cannot know
@@ -386,8 +396,8 @@ final class AppState: ObservableObject {
             // transcript -- so keep the existing behaviour.
             guard case .one(let agent) = ClaudeAgentsService.agent(
                 forWorktree: session.workingDirectory, in: agents,
-                preferring: terminal.adoptedClaudeProcess
-            ) else { continue }
+                preferring: terminal.adoptedClaudeProcess, holding: session.agentSessionId
+            ), !isHeld(agent.sessionId, besides: session.id) else { continue }
 
             // Fill in a missing id only -- never replace one we already have.
             // Overwriting would reintroduce exactly the hijack loadSessions
@@ -409,7 +419,7 @@ final class AppState: ObservableObject {
             if session.agentSessionId == nil, isOurs,
                backend.reportsToHostAgentRegistry {
                 terminal.adoptedClaudeProcess = agent.processIdentity
-                assignClaudeSessionId(agent.sessionId, to: session.id)
+                assignConversationId(agent.sessionId, to: session.id)
             } else if session.agentSessionId == agent.sessionId, isOurs,
                       terminal.adoptedClaudeProcess == nil {
                 // Nothing to adopt -- we already hold this id, because
@@ -432,7 +442,7 @@ final class AppState: ObservableObject {
                 // ownership of, so it is not the hijack the never-overwrite
                 // rule exists to stop -- that is a *different* claude in the
                 // same directory, which fails on pid or start time.
-                assignClaudeSessionId(agent.sessionId, to: session.id)
+                assignConversationId(agent.sessionId, to: session.id)
             }
         }
     }
@@ -779,8 +789,7 @@ final class AppState: ObservableObject {
     @discardableResult
     func openWorktreeSession(project: Project, worktreePath: String, branch: String?, agent: AgentKind? = nil, agentFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) -> UUID {
         let agent = agent ?? project.agent ?? settings.defaultAgent
-        let sessionId = agent == .claude ? ClaudeSessionFinder.findLatestSessionId(
-            for: worktreePath, claudeFolder: agentEnvironment?.folder(.claude) ?? ClaudeSessionFinder.standardClaudeFolder) : nil
+        let sessionId = agent == .claude ? latestClaudeConversation(in: worktreePath) : nil
         let session = SessionInfo(
             name: branch ?? "session",
             workingDirectory: worktreePath,
@@ -797,10 +806,10 @@ final class AppState: ObservableObject {
         return session.id
     }
 
-    /// Records an assigned Claude session ID. Must be called before the
+    /// Records the conversation a tab is on. For an id Canopy chose, before the
     /// command is actually sent: a crash in between would otherwise leave a
     /// session file on disk that the next launch collides with.
-    func assignClaudeSessionId(_ claudeSessionId: String, to sessionId: UUID) {
+    func assignConversationId(_ claudeSessionId: String, to sessionId: UUID) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }),
               sessions[index].agentSessionId != claudeSessionId else { return }
         sessions[index].agentSessionId = claudeSessionId
@@ -1147,18 +1156,16 @@ final class AppState: ObservableObject {
 
     func loadSessions() {
         didLoadSessions = true
-        guard var decoded = load(sessionsFile)?.elements else { return }
+        guard let decoded = load(sessionsFile)?.elements else { return }
+        sessions = decoded
         // Fill in missing Claude session IDs from disk -- never overwrite one
         // we already have. An established id is user data: the newest-mtime
         // heuristic cannot tell which conversation belongs to which tab, so an
         // unrelated `claude` run in the same directory would otherwise hijack
         // the tab and get `--resume`d into on the next launch.
-        for i in decoded.indices where decoded[i].agent == .claude && decoded[i].agentSessionId == nil {
-            decoded[i].agentSessionId = ClaudeSessionFinder.findLatestSessionId(
-                for: decoded[i].workingDirectory
-            )
+        for i in sessions.indices where sessions[i].agent == .claude && sessions[i].agentSessionId == nil {
+            sessions[i].agentSessionId = latestClaudeConversation(in: sessions[i].workingDirectory)
         }
-        sessions = decoded
         activeSessionId = sessions.first?.id
     }
 

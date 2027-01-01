@@ -74,7 +74,7 @@ struct ClaudeLaunchCommandTests {
 
         let first = state.claudeLaunchCommand(for: session)
         let assigned = try! #require(first.assignedId)
-        state.assignClaudeSessionId(assigned, to: session.id)
+        state.assignConversationId(assigned, to: session.id)
 
         // claude now owns that id and has written its transcript.
         let projectDir = makeTranscript(workDir: workDir, sessionId: assigned)
@@ -238,7 +238,7 @@ struct ClaudeLaunchCommandTests {
         let session = SessionInfo(name: "s", workingDirectory: "/tmp/wt-\(UUID().uuidString)")
         state.sessions = [session]
         let assigned = state.claudeLaunchCommand(for: session).assignedId!
-        state.assignClaudeSessionId(assigned, to: session.id)
+        state.assignConversationId(assigned, to: session.id)
 
         let reloaded = AppState(configDir: dir)
         reloaded.loadSessions()
@@ -248,7 +248,7 @@ struct ClaudeLaunchCommandTests {
     @Test func assignIsIgnoredForUnknownSession() {
         let state = makeState()
         state.sessions = [SessionInfo(name: "s", workingDirectory: "/tmp/wt")]
-        state.assignClaudeSessionId(UUID().uuidString, to: UUID())
+        state.assignConversationId(UUID().uuidString, to: UUID())
         #expect(state.sessions.first?.agentSessionId == nil)
     }
 
