@@ -53,7 +53,7 @@ struct ClaudeLaunchCommandTests {
         let projectDir = makeTranscript(workDir: workDir, sessionId: known)
         defer { try? FileManager.default.removeItem(atPath: projectDir) }
 
-        let session = SessionInfo(name: "s", workingDirectory: workDir, claudeSessionId: known)
+        let session = SessionInfo(name: "s", workingDirectory: workDir, agentSessionId: known)
         state.sessions = [session]
 
         let launch = state.claudeLaunchCommand(for: session)
@@ -107,7 +107,7 @@ struct ClaudeLaunchCommandTests {
         let state = makeState()
         let session = SessionInfo(
             name: "s", workingDirectory: "/tmp/wt",
-            claudeSessionId: UUID().uuidString,
+            agentSessionId: UUID().uuidString,
             sandboxBackend: .dockerSbx
         )
         state.sessions = [session]
@@ -171,7 +171,7 @@ struct ClaudeLaunchCommandTests {
         let workDir = "/tmp/canopy-stale-\(UUID().uuidString)"
         let session = SessionInfo(
             name: "s", workingDirectory: workDir,
-            claudeSessionId: UUID().uuidString   // valid UUID, no file on disk
+            agentSessionId: UUID().uuidString   // valid UUID, no file on disk
         )
         state.sessions = [session]
 
@@ -192,7 +192,7 @@ struct ClaudeLaunchCommandTests {
         defer { try? FileManager.default.removeItem(atPath: projectDir) }
 
         let session = SessionInfo(
-            name: "s", workingDirectory: workDir, claudeSessionId: known
+            name: "s", workingDirectory: workDir, agentSessionId: known
         )
         state.sessions = [session]
 
@@ -203,7 +203,7 @@ struct ClaudeLaunchCommandTests {
 
     // MARK: - Adversarial
 
-    /// claudeSessionId is decoded straight from sessions.json and was
+    /// agentSessionId is decoded straight from sessions.json and was
     /// interpolated into a shell command with no validation. The discovery
     /// path validates as a UUID; the persistence path did not. A junk value
     /// must be discarded and a fresh id assigned, never emitted.
@@ -218,7 +218,7 @@ struct ClaudeLaunchCommandTests {
     func rejectsNonUuidPersistedSessionId(_ hostile: String) {
         let state = makeState()
         let session = SessionInfo(
-            name: "s", workingDirectory: "/tmp/wt", claudeSessionId: hostile
+            name: "s", workingDirectory: "/tmp/wt", agentSessionId: hostile
         )
         state.sessions = [session]
 
@@ -242,14 +242,14 @@ struct ClaudeLaunchCommandTests {
 
         let reloaded = AppState(configDir: dir)
         reloaded.loadSessions()
-        #expect(reloaded.sessions.first?.claudeSessionId == assigned)
+        #expect(reloaded.sessions.first?.agentSessionId == assigned)
     }
 
     @Test func assignIsIgnoredForUnknownSession() {
         let state = makeState()
         state.sessions = [SessionInfo(name: "s", workingDirectory: "/tmp/wt")]
         state.assignClaudeSessionId(UUID().uuidString, to: UUID())
-        #expect(state.sessions.first?.claudeSessionId == nil)
+        #expect(state.sessions.first?.agentSessionId == nil)
     }
 
     // MARK: - Upstream contract

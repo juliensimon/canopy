@@ -222,7 +222,7 @@ struct AppStatePersistenceTests {
     // MARK: - Claude Session ID Refresh
 
     @Test @MainActor func loadSessionsKeepsStoredClaudeSessionId() throws {
-        // An established claudeSessionId is user data, not a cache. A newer
+        // An established agentSessionId is user data, not a cache. A newer
         // unrelated transcript in the same directory -- the user running
         // `claude` by hand from Terminal.app, or a second Canopy tab -- is not
         // evidence about which conversation this tab owns. Overwriting it made
@@ -240,7 +240,7 @@ struct AppStatePersistenceTests {
         let state1 = AppState(configDir: tmpDir)
         state1.sessions = [SessionInfo(
             name: "s", workingDirectory: workDir, projectId: UUID(),
-            claudeSessionId: ownedId
+            agentSessionId: ownedId
         )]
         state1.saveSessions()
 
@@ -251,7 +251,7 @@ struct AppStatePersistenceTests {
         ]) {
             let state2 = AppState(configDir: tmpDir)
             state2.loadSessions()
-            #expect(state2.sessions.first?.claudeSessionId == ownedId)
+            #expect(state2.sessions.first?.agentSessionId == ownedId)
         }
     }
 
@@ -278,7 +278,7 @@ struct AppStatePersistenceTests {
         ]) {
             let state2 = AppState(configDir: tmpDir)
             state2.loadSessions()
-            #expect(state2.sessions.first?.claudeSessionId == discoverableId)
+            #expect(state2.sessions.first?.agentSessionId == discoverableId)
         }
     }
 

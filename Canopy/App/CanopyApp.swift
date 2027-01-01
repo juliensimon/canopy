@@ -5,22 +5,6 @@ import UserNotifications
 /// as a foreground application. Without this, SPM-built executables appear
 /// as background processes — windows show up but don't receive keyboard events.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var stateLock: StateLock?
-
-    /// Before any window exists, so that a second copy neither loads nor saves.
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        stateLock = StateLock(configDir: AppState.defaultConfigDir)
-        guard stateLock == nil else { return }
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Canopy is already open with these sessions"
-        alert.informativeText = "Two copies would overwrite each other's tabs. This one will quit."
-        alert.addButton(withTitle: "Quit")
-        alert.runModal()
-        exit(0) // not terminate(_:), which saves the tabs on the way out
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -44,6 +28,27 @@ struct CanopyApp: App {
     @State private var showAbout = false
     @State private var showHelp = false
     @State private var showShortcuts = false
+    private let stateLock: StateLock
+
+    init() {
+        // Here and not in the delegate: by the time that is called the window
+        // exists, and a second copy would already be loading tabs and starting
+        // their agents.
+        guard let lock = StateLock(configDir: AppState.defaultConfigDir) else { Self.quitSecondCopy() }
+        stateLock = lock
+    }
+
+    private static func quitSecondCopy() -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Canopy is already open with these sessions"
+        alert.informativeText = "Two copies would overwrite each other's tabs. This one will quit."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        exit(0)
+    }
 
     var body: some Scene {
         WindowGroup {

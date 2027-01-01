@@ -32,7 +32,7 @@ struct SessionInfoSheet: View {
                 if let wtPath = session.worktreePath {
                     copiableRow("Worktree Path", wtPath)
                 }
-                if let claudeId = session.claudeSessionId {
+                if let claudeId = session.agentSessionId {
                     copiableRow("Claude Session", claudeId)
                 }
                 if let usage {
@@ -58,7 +58,7 @@ struct SessionInfoSheet: View {
         .textSelection(.enabled)
         .task {
             usage = await Task.detached {
-                SessionCostService.loadUsage(for: session.workingDirectory, sessionId: session.claudeSessionId, since: openedAt)
+                SessionCostService.loadUsage(for: session.workingDirectory, sessionId: session.agentSessionId, since: openedAt)
             }.value
         }
     }

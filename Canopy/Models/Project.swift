@@ -24,8 +24,17 @@ struct Project: Identifiable, Codable {
     /// Override global auto-start setting for this project. nil = use global.
     var autoStartClaude: Bool?
 
-    /// Override global Claude flags for this project. nil = use global.
-    var claudeFlags: String?
+    /// The agent this project's new sessions run. nil = use global.
+    var agent: AgentKind?
+
+    /// Override global flags for this project, by agent name. A missing agent
+    /// uses the global flags; an empty text means no flags.
+    var agentFlags: [String: String] = [:]
+
+    var claudeFlags: String? {
+        get { agentFlags["claude"] }
+        set { agentFlags["claude"] = newValue }
+    }
 
     /// Override global sandbox backend for this project. nil = use global.
     var sandboxChoice: SandboxChoice?
@@ -81,14 +90,15 @@ struct Project: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, repositoryPath, filesToCopy, symlinkPaths, setupCommands, worktreeBaseDir
-        case autoStartClaude, claudeFlags
+        case autoStartClaude, agent, agentFlags
         case sandboxChoice = "sandboxBackend"
         case sbxFlags, containerImage, containerFlags, colorIndex
     }
 
-    /// Key used by versions before the backend enum existed. Decode-only.
+    /// Keys of older versions: the sandbox before it was a choice, and Claude's
+    /// flags before there were other agents. Decode-only.
     private enum LegacyCodingKeys: String, CodingKey {
-        case useSandbox
+        case useSandbox, claudeFlags
     }
 
     // Forward-compatible decoding
@@ -102,13 +112,15 @@ struct Project: Identifiable, Codable {
         setupCommands = try container.decodeIfPresent([String].self, forKey: .setupCommands) ?? []
         worktreeBaseDir = try container.decodeIfPresent(String.self, forKey: .worktreeBaseDir)
         autoStartClaude = try container.decodeIfPresent(Bool.self, forKey: .autoStartClaude)
-        claudeFlags = try container.decodeIfPresent(String.self, forKey: .claudeFlags)
+        agent = try container.decodeIfPresent(AgentKind.self, forKey: .agent)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        agentFlags = try container.decodeIfPresent([String: String].self, forKey: .agentFlags)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeFlags).map { ["claude": $0] } ?? [:]
         if let choice = try container.decodeIfPresent(SandboxChoice.self, forKey: .sandboxChoice) {
             sandboxChoice = choice
         } else {
             // A legacy boolean was an explicit per-project override, so
             // false must migrate to .off (not nil, which means "use global").
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
             sandboxChoice = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox).map { SandboxChoice($0 ? .dockerSbx : .off) }
         }
         sbxFlags = try container.decodeIfPresent(String.self, forKey: .sbxFlags)

@@ -39,12 +39,12 @@ struct TranscriptSheet: View {
     }
 
     /// Locates the JSONL for this session. Only uses
-    /// `sessionInfo.claudeSessionId` — does NOT fall back to the most-
+    /// `sessionInfo.agentSessionId` — does NOT fall back to the most-
     /// recently-modified JSONL in the project directory, which would
     /// silently render an unrelated `claude` run if the user launched one
     /// in the same cwd outside Canopy.
     private static func computeJSONLPath(for sessionInfo: SessionInfo) -> String? {
-        guard let sessionId = sessionInfo.claudeSessionId else { return nil }
+        guard let sessionId = sessionInfo.agentSessionId else { return nil }
         let path = ClaudeTranscriptLoader.sessionFilePath(
             workingDirectory: sessionInfo.workingDirectory,
             sessionId: sessionId

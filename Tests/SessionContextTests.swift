@@ -385,12 +385,12 @@ struct SessionContextAppStateTests {
     /// Seeds a transcript where Claude Code would write one, for a working
     /// directory that exists nowhere else.
     private func makeWorkingDirWithTranscript(
-        claudeSessionId: String, lines: [String]
+        agentSessionId: String, lines: [String]
     ) throws -> String {
         let workingDirectory = NSTemporaryDirectory() + "canopy-ctx-wd-\(UUID().uuidString)"
         try fm.createDirectory(atPath: workingDirectory, withIntermediateDirectories: true)
         let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: claudeSessionId
+            workingDirectory: workingDirectory, sessionId: agentSessionId
         )
         try fm.createDirectory(
             atPath: (transcript as NSString).deletingLastPathComponent,
@@ -400,9 +400,9 @@ struct SessionContextAppStateTests {
         return workingDirectory
     }
 
-    private func cleanUp(workingDirectory: String, claudeSessionId: String) {
+    private func cleanUp(workingDirectory: String, agentSessionId: String) {
         let transcript = ClaudeTranscriptLoader.sessionFilePath(
-            workingDirectory: workingDirectory, sessionId: claudeSessionId
+            workingDirectory: workingDirectory, sessionId: agentSessionId
         )
         try? fm.removeItem(atPath: (transcript as NSString).deletingLastPathComponent)
         try? fm.removeItem(atPath: workingDirectory)
@@ -413,20 +413,20 @@ struct SessionContextAppStateTests {
     """
 
     @Test func activeSessionTranscriptPopulatesContext() async throws {
-        let claudeSessionId = UUID().uuidString
+        let agentSessionId = UUID().uuidString
         let workingDirectory = try makeWorkingDirWithTranscript(
-            claudeSessionId: claudeSessionId, lines: [assistantLine]
+            agentSessionId: agentSessionId, lines: [assistantLine]
         )
         let configDir = tempConfigDir()
         defer {
-            cleanUp(workingDirectory: workingDirectory, claudeSessionId: claudeSessionId)
+            cleanUp(workingDirectory: workingDirectory, agentSessionId: agentSessionId)
             try? fm.removeItem(atPath: configDir)
         }
 
         let state = AppState(configDir: configDir)
         state.createSession(name: "ctx", directory: workingDirectory)
         state.activeSessionId = state.sessions[0].id
-        state.assignClaudeSessionId(claudeSessionId, to: state.sessions[0].id)
+        state.assignClaudeSessionId(agentSessionId, to: state.sessions[0].id)
 
         await state.refreshActiveSessionContext()
 

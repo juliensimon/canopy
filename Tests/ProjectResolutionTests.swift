@@ -392,7 +392,7 @@ struct ProjectResolutionTests {
         let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
 
         #expect(json["autoStartClaude"] as? Bool == true)
-        #expect(json["claudeFlags"] as? String == "--verbose")
+        #expect((json["agentFlags"] as? [String: String]) == ["claude": "--verbose"])
         #expect(json["setupCommands"] as? [String] == ["npm i"])
         #expect(json["sandboxBackend"] as? String == "dockerSbx")
         #expect(json["sbxFlags"] as? String == "--memory 8g")

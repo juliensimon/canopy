@@ -530,7 +530,7 @@ struct AppStateTests {
         state2.loadSessions()
 
         #expect(state2.sessions.count == 1)
-        #expect(state2.sessions[0].claudeSessionId == nil)
+        #expect(state2.sessions[0].agentSessionId == nil)
 
         try? FileManager.default.removeItem(atPath: configDir)
     }
@@ -640,7 +640,7 @@ struct AppStateTests {
         #expect(decoded.projectId == nil)
         #expect(decoded.branchName == nil)
         #expect(decoded.worktreePath == nil)
-        #expect(decoded.claudeSessionId == nil)
+        #expect(decoded.agentSessionId == nil)
         #expect(!decoded.isWorktreeSession)
     }
 

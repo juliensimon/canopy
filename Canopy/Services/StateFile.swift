@@ -6,6 +6,13 @@ protocol SavedValue: Codable, Sendable {
     var lostPieces: Int { get }
     /// What to start from when none of it could be read.
     static var afterLosingEverything: Self { get }
+    /// What can still be believed when this is the backup, one save older than
+    /// what was lost.
+    var asBackup: Self { get }
+}
+
+extension SavedValue {
+    var asBackup: Self { self }
 }
 
 /// One file of saved state.
@@ -56,7 +63,7 @@ struct StateFile<Value: SavedValue>: Sendable {
             return .failed(reason: error.localizedDescription)
         }
         let backup = files.contents(atPath: Self.backupPath(of: source))
-            .flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+            .flatMap { try? JSONDecoder().decode(Value.self, from: $0) }?.asBackup
         return .recovered(value ?? backup ?? .afterLosingEverything, damagedCopy: copy)
     }
 

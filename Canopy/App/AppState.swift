@@ -393,11 +393,11 @@ final class AppState: ObservableObject {
             // always launched with `--session-id`, so it has nothing to adopt,
             // and taking an id from an entry whose process we cannot verify is
             // the hijack the never-overwrite rule exists to stop.
-            if session.claudeSessionId == nil, isOurs,
+            if session.agentSessionId == nil, isOurs,
                backend.reportsToHostAgentRegistry {
                 terminal.adoptedClaudeProcess = agent.processIdentity
                 assignClaudeSessionId(agent.sessionId, to: session.id)
-            } else if session.claudeSessionId == agent.sessionId, isOurs,
+            } else if session.agentSessionId == agent.sessionId, isOurs,
                       terminal.adoptedClaudeProcess == nil {
                 // Nothing to adopt -- we already hold this id, because
                 // loadSessions restored it and the tab launched
@@ -486,7 +486,7 @@ final class AppState: ObservableObject {
     /// documents.
     func refreshActiveSessionContext() async {
         guard let session = activeSession,
-              let claudeSessionId = session.claudeSessionId else {
+              let claudeSessionId = session.agentSessionId else {
             activeSessionContext = nil
             return
         }
@@ -527,7 +527,7 @@ final class AppState: ObservableObject {
         // file would sail through an activeSessionId check and republish the
         // dead conversation's numbers over the reset.
         guard activeSessionId == sessionId,
-              sessions.first(where: { $0.id == sessionId })?.claudeSessionId == claudeSessionId
+              sessions.first(where: { $0.id == sessionId })?.agentSessionId == claudeSessionId
         else { return }
 
         activeSessionContext = context
@@ -717,7 +717,7 @@ final class AppState: ObservableObject {
             finalName = "Session \(index)"
         }
 
-        let session = SessionInfo(name: finalName, workingDirectory: workDir)
+        let session = SessionInfo(name: finalName, workingDirectory: workDir, agent: settings.defaultAgent)
         withAnimation(.easeOut(duration: 0.25)) {
             if tabSortMode == .manual {
                 sessions.append(session)
@@ -757,19 +757,21 @@ final class AppState: ObservableObject {
     /// 5. Launches a terminal session in the worktree
     /// Creates a session in an existing worktree directory (no git worktree
     /// add), resuming the most recent Claude session found for it.
-    /// `sandboxBackend` and `claudeFlags` both nil = inherit project/global,
+    /// `agent`, `sandboxBackend` and `agentFlags` nil = inherit project/global,
     /// like everywhere else. For flags, nil ("inherit") and "" ("no flags")
     /// are deliberately different values.
-    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, claudeFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) {
-        let sessionId = ClaudeSessionFinder.findLatestSessionId(for: worktreePath)
+    func openWorktreeSession(project: Project, worktreePath: String, branch: String?, agent: AgentKind? = nil, agentFlags: String? = nil, sandboxBackend: SandboxBackend? = nil) {
+        let agent = agent ?? project.agent ?? settings.defaultAgent
+        let sessionId = agent == .claude ? ClaudeSessionFinder.findLatestSessionId(for: worktreePath) : nil
         let session = SessionInfo(
             name: branch ?? "session",
             workingDirectory: worktreePath,
             projectId: project.id,
             branchName: branch,
             worktreePath: worktreePath,
-            claudeSessionId: sessionId,
-            claudeFlags: claudeFlags,
+            agent: agent,
+            agentSessionId: sessionId,
+            agentFlags: agentFlags,
             sandboxBackend: sandboxBackend
         )
         sessions.append(session)
@@ -818,7 +820,7 @@ final class AppState: ObservableObject {
     /// Every flag the session actually launches with, including the ones
     /// Canopy injects rather than the user configuring them.
     ///
-    /// This is what Session Info shows. `resolvedClaudeFlags` alone would
+    /// This is what Session Info shows. `agentFlags` alone would
     /// under-report: a worktree session also gets `--add-dir <main repo>`,
     /// so the sheet could read "None" for a command that carries flags.
     func effectiveClaudeFlags(for session: SessionInfo) -> String {
@@ -826,7 +828,7 @@ final class AppState: ObservableObject {
         // tool boundary is cwd-scoped independently of what is mounted:
         // verified on CLI 2.1.224, reading a main-repo file from a worktree
         // session under `--permission-mode manual` is refused outright.
-        var flags = resolvedClaudeFlags(for: session)
+        var flags = agentFlags(for: session)
         // Not with sbx, which starts Claude without permission checks. There
         // the flag only makes Claude ask, at every start and with "No" chosen,
         // whether to trust the folder.
@@ -906,11 +908,11 @@ final class AppState: ObservableObject {
         // `transcriptExists` cannot see them.
         // The Apple container backend mounts ~/.claude from the host.
         if backend.supportsResume {
-            if let existing = session.claudeSessionId, UUID(uuidString: existing) != nil,
+            if let existing = session.agentSessionId, UUID(uuidString: existing) != nil,
                Self.transcriptExists(for: session, claudeSessionId: existing) {
                 command += " --resume \(existing)"
             } else {
-                if let junk = session.claudeSessionId {
+                if let junk = session.agentSessionId {
                     NSLog("Canopy: discarding unusable claudeSessionId %@ for session %@",
                           junk, session.id.uuidString)
                 }
@@ -954,8 +956,8 @@ final class AppState: ObservableObject {
     /// session file on disk that the next launch collides with.
     func assignClaudeSessionId(_ claudeSessionId: String, to sessionId: UUID) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }),
-              sessions[index].claudeSessionId != claudeSessionId else { return }
-        sessions[index].claudeSessionId = claudeSessionId
+              sessions[index].agentSessionId != claudeSessionId else { return }
+        sessions[index].agentSessionId = claudeSessionId
         saveSessions()
 
         // The status bar reads the transcript this id names, and the id is
@@ -971,23 +973,25 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The `claude` flags a session runs with: session → project → global,
+    /// The flags a session's agent runs with: session → project → global,
     /// mirroring sandboxBackend(for:). `??` and not a blank check -- a session
     /// that explicitly sets "" means "no flags", which differs from inheriting.
     ///
     /// This is only the configured chain. Canopy also injects flags of its
-    /// own (`--add-dir` for worktree sessions), so what a session actually
+    /// own (`--add-dir` for Claude worktree sessions), so what a session actually
     /// launches with is `effectiveClaudeFlags(for:)` -- use that for display.
-    func resolvedClaudeFlags(for session: SessionInfo) -> String {
+    func agentFlags(for session: SessionInfo) -> String {
         let project = projects.first { $0.id == session.projectId }
-        return session.claudeFlags ?? project?.claudeFlags ?? settings.claudeFlags
+        let agent = session.agent.rawValue
+        return session.agentFlags ?? project?.agentFlags[agent] ?? settings.agentFlags[agent] ?? ""
     }
 
     func createWorktreeSession(
         project: Project,
         branchName: String,
         baseBranch: String,
-        claudeFlags: String? = nil,
+        agent: AgentKind? = nil,
+        agentFlags: String? = nil,
         sandboxBackend: SandboxBackend? = nil
     ) async throws {
         worktreeSetupInProgress = true
@@ -1050,7 +1054,9 @@ final class AppState: ObservableObject {
                 projectId: project.id,
                 branchName: branchName,
                 worktreePath: worktreePath,
-                claudeFlags: claudeFlags,
+                agent: agent ?? project.agent ?? settings.defaultAgent,
+                agentFlags: agentFlags,
+                baseBranch: baseBranch,
                 sandboxBackend: sandboxBackend
             )
             withAnimation(.easeOut(duration: 0.25)) {
@@ -1311,8 +1317,8 @@ final class AppState: ObservableObject {
         // heuristic cannot tell which conversation belongs to which tab, so an
         // unrelated `claude` run in the same directory would otherwise hijack
         // the tab and get `--resume`d into on the next launch.
-        for i in decoded.indices where decoded[i].claudeSessionId == nil {
-            decoded[i].claudeSessionId = ClaudeSessionFinder.findLatestSessionId(
+        for i in decoded.indices where decoded[i].agent == .claude && decoded[i].agentSessionId == nil {
+            decoded[i].agentSessionId = ClaudeSessionFinder.findLatestSessionId(
                 for: decoded[i].workingDirectory
             )
         }
@@ -1403,9 +1409,13 @@ struct SessionInfo: Identifiable, Codable {
         return sanitized.isEmpty ? nil : sanitized
     }
 
-    /// Claude Code session ID to resume (UUID from ~/.claude/projects/).
-    /// When set, Claude is started with `--resume <id>`.
-    var claudeSessionId: String?
+    /// The agent this session runs. Chosen when it is created, so a change of
+    /// default never turns an existing tab into another agent.
+    var agent: AgentKind
+
+    /// The agent's own id for the conversation this tab is on. When it still
+    /// exists, the next launch resumes it.
+    var agentSessionId: String?
 
     /// Per-session sandbox override chosen at creation time.
     /// nil = inherit the project/global setting.
@@ -1421,18 +1431,44 @@ struct SessionInfo: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, workingDirectory, createdAt, projectId, branchName, worktreePath
-        case claudeSessionId
+        case agent, agentSessionId, agentFlags, baseBranch
         case sandboxChoice = "sandboxBackend"
-        case claudeFlags
     }
 
-    /// Per-session `claude` flags chosen at creation time, mirroring the
+    /// Names from when every session ran Claude. Decode-only.
+    private enum LegacyCodingKeys: String, CodingKey {
+        case claudeSessionId, claudeFlags
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
+        branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
+        worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath)
+        agent = try container.decodeIfPresent(AgentKind.self, forKey: .agent) ?? .claude
+        agentSessionId = try container.decodeIfPresent(String.self, forKey: .agentSessionId)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeSessionId)
+        agentFlags = try container.decodeIfPresent(String.self, forKey: .agentFlags)
+            ?? legacy.decodeIfPresent(String.self, forKey: .claudeFlags)
+        baseBranch = try container.decodeIfPresent(String.self, forKey: .baseBranch)
+        sandboxChoice = try container.decodeIfPresent(SandboxChoice.self, forKey: .sandboxChoice)
+    }
+
+    /// Per-session flags for the agent chosen at creation time, mirroring the
     /// sandbox override's session → project → global chain.
     ///
     /// nil (inherit) and "" (explicitly no flags) are DIFFERENT: collapsing
     /// them with `?? ""` reintroduces the bug ClaudeOverrideDefaults exists to
     /// prevent, where a seeded value silently becomes an override.
-    var claudeFlags: String?
+    var agentFlags: String?
+
+    /// The branch this session's worktree was created from.
+    var baseBranch: String?
 
     init(
         id: UUID = UUID(),
@@ -1441,8 +1477,10 @@ struct SessionInfo: Identifiable, Codable {
         projectId: UUID? = nil,
         branchName: String? = nil,
         worktreePath: String? = nil,
-        claudeSessionId: String? = nil,
-        claudeFlags: String? = nil,
+        agent: AgentKind = .claude,
+        agentSessionId: String? = nil,
+        agentFlags: String? = nil,
+        baseBranch: String? = nil,
         sandboxBackend: SandboxBackend? = nil,
         createdAt: Date = Date()
     ) {
@@ -1452,8 +1490,10 @@ struct SessionInfo: Identifiable, Codable {
         self.projectId = projectId
         self.branchName = branchName
         self.worktreePath = worktreePath
-        self.claudeSessionId = claudeSessionId
-        self.claudeFlags = claudeFlags
+        self.agent = agent
+        self.agentSessionId = agentSessionId
+        self.agentFlags = agentFlags
+        self.baseBranch = baseBranch
         self.sandboxChoice = sandboxBackend.map { SandboxChoice($0) }
         self.createdAt = createdAt
     }

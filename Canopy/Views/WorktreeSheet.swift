@@ -299,7 +299,7 @@ struct WorktreeSheet: View {
                     project: project,
                     branchName: branchName,
                     baseBranch: baseBranch,
-                    claudeFlags: nilIfBlank(claudeFlags),
+                    agentFlags: nilIfBlank(claudeFlags),
                     sandboxBackend: sandboxOverride
                 )
                 await MainActor.run { dismiss() }

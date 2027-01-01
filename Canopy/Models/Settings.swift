@@ -315,8 +315,17 @@ struct CanopySettings: SavedValue {
     /// Automatically run `claude` when opening a new terminal session.
     var autoStartClaude: Bool
 
-    /// Default CLI flags passed to `claude` on auto-start.
-    var claudeFlags: String
+    /// The agent new sessions run, unless their project names another.
+    var defaultAgent: AgentKind = .claude
+
+    /// Flags passed to each agent at launch, by agent name. Dictionary keys are
+    /// plain text so that an agent this version does not know is kept.
+    var agentFlags = ["claude": "--permission-mode auto"]
+
+    var claudeFlags: String {
+        get { agentFlags["claude"] ?? "" }
+        set { agentFlags["claude"] = newValue }
+    }
 
     /// Whether to ask for confirmation before closing a session.
     var confirmBeforeClosing: Bool
@@ -386,7 +395,7 @@ struct CanopySettings: SavedValue {
 
     init(autoStartClaude: Bool = true, claudeFlags: String = "--permission-mode auto", confirmBeforeClosing: Bool = true, idePath: String = "/Applications/Cursor.app", terminalPath: String = "/System/Applications/Utilities/Terminal.app", notifyOnFinish: Bool = true, notifyOnNeedsInput: Bool = true, disableAltScreen: Bool = true, checkForUpdatesOnLaunch: Bool = true, sandboxBackend: SandboxBackend = .off, sbxFlags: String = "", containerImage: String = "canopy-claude", containerFlags: String = "", ghPath: String? = nil, sbxPath: String? = nil, containerPath: String? = nil) {
         self.autoStartClaude = autoStartClaude
-        self.claudeFlags = claudeFlags
+        agentFlags["claude"] = claudeFlags
         self.confirmBeforeClosing = confirmBeforeClosing
         self.idePath = idePath
         self.terminalPath = terminalPath
@@ -414,15 +423,16 @@ struct CanopySettings: SavedValue {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case autoStartClaude, claudeFlags, confirmBeforeClosing, idePath, terminalPath
+        case autoStartClaude, defaultAgent, agentFlags, confirmBeforeClosing, idePath, terminalPath
         case notifyOnFinish, notifyOnNeedsInput, disableAltScreen, checkForUpdatesOnLaunch
         case sandboxChoice = "sandboxBackend"
         case sbxFlags, containerImage, containerFlags, ghPath, sbxPath, containerPath
     }
 
-    /// Key used by versions before the backend enum existed. Decode-only.
+    /// Keys of older versions: the sandbox before it was a choice, and Claude's
+    /// flags before there were other agents. Decode-only.
     private enum LegacyCodingKeys: String, CodingKey {
-        case useSandbox
+        case useSandbox, claudeFlags
     }
 
     /// Fields that held something unreadable and took their default. Not saved.
@@ -436,12 +446,21 @@ struct CanopySettings: SavedValue {
         return settings
     }
 
+    /// The lost save may be the one that turned the sandbox on.
+    var asBackup: CanopySettings {
+        guard sandboxBackend == .off else { return self }
+        var settings = self
+        settings.sandboxChoice = .unreadable
+        return settings
+    }
+
     /// Each field is read on its own: one of the wrong type costs that field,
     /// not every setting, and above all not the sandbox.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
         var lost = 0
-        func read<T: Decodable>(_ key: CodingKeys) -> T? {
+        func read<T: Decodable, Key>(_ key: Key, in container: KeyedDecodingContainer<Key>) -> T? {
             do {
                 return try container.decodeIfPresent(T.self, forKey: key)
             } catch {
@@ -449,9 +468,10 @@ struct CanopySettings: SavedValue {
                 return nil
             }
         }
+        func read<T: Decodable>(_ key: CodingKeys) -> T? { read(key, in: container) }
         self.init(
             autoStartClaude: read(.autoStartClaude) ?? true,
-            claudeFlags: read(.claudeFlags) ?? "--permission-mode auto",
+            claudeFlags: read(.claudeFlags, in: legacy) ?? "--permission-mode auto",
             confirmBeforeClosing: read(.confirmBeforeClosing) ?? true,
             idePath: read(.idePath) ?? "/Applications/Cursor.app",
             terminalPath: read(.terminalPath) ?? "/System/Applications/Utilities/Terminal.app",
@@ -466,11 +486,12 @@ struct CanopySettings: SavedValue {
             sbxPath: read(.sbxPath),
             containerPath: read(.containerPath)
         )
+        if let agent: AgentKind = read(.defaultAgent) { defaultAgent = agent }
+        if let flags: [String: String] = read(.agentFlags) { agentFlags.merge(flags) { $1 } }
         if let choice: SandboxChoice = read(.sandboxChoice) {
             sandboxChoice = choice
             if choice == .unreadable { lost += 1 }
         } else {
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
             do {
                 sandboxBackend = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox) == true ? .dockerSbx : .off
             } catch {

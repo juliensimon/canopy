@@ -191,6 +191,24 @@ struct StateFileTests {
         #expect(damagedCopies(in: dir).count == 1)
     }
 
+    /// The backup is one save older. If that save turned the sandbox on, the
+    /// backup says "Off", and nobody can tell.
+    @Test func aBackupCannotTurnTheSandboxOff() throws {
+        let dir = try makeDir()
+        defer { try? fm.removeItem(atPath: dir) }
+        let first = AppState(configDir: dir)
+        var settings = first.settings
+        settings.claudeFlags = "--model haiku"
+        #expect(first.saveSettings(settings))
+        settings.sandboxBackend = .appleContainer
+        #expect(first.saveSettings(settings))
+        try write("{", dir + "/v2/settings.json")
+
+        let state = AppState(configDir: dir)
+        #expect(state.settings.claudeFlags == "--model haiku")
+        #expect(state.settings.unknownSandbox != nil)
+    }
+
     /// Changing another setting is not choosing a sandbox.
     @Test func anUnrelatedSaveKeepsTheUnknownSandbox() throws {
         let dir = try makeDir()

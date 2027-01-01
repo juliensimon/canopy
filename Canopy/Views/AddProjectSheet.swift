@@ -308,13 +308,13 @@ struct AddProjectSheet: View {
             setupCommands: parseCommaSeparated(setupCommands),
             autoStartClaude: overrideClaude ? autoStartClaude : nil,
             claudeFlags: overrideClaude ? claudeFlags : nil,
-            sandboxBackend: overrideClaude ? sandboxBackend : nil,
             sbxFlags: overrideClaude ? sbxFlags : nil,
             // Blank image/flags mean "inherit global", so store nil rather than
             // letting an empty string override a configured global value.
             containerImage: overrideClaude ? nilIfBlank(containerImage) : nil,
             containerFlags: overrideClaude ? nilIfBlank(containerFlags) : nil
         )
+        project.sandboxChoice = overrideClaude ? sandboxChoice : nil
         project.colorIndex = selectedColorIndex
         appState.addProject(project)
         dismiss()
