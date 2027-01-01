@@ -142,6 +142,21 @@ struct AgentTranscriptTests {
         }
     }
 
+    /// Claude's lines still have a type, but none that Canopy knows.
+    @Test func claudeTurnsOfAnUnknownTypeAreAnError() async throws {
+        try await withAgentHome { home in
+            let sample = try AgentSample(.claude, in: home)
+            try String(contentsOfFile: sample.path, encoding: .utf8)
+                .replacing(#""type":"assistant""#, with: #""type":"answer""#).replacing(#""type":"user""#, with: #""type":"question""#)
+                .write(toFile: sample.path, atomically: true, encoding: .utf8)
+            await #expect(throws: UnreadableTranscript.self) { try await sample.read() }
+            // Before the first question there is nothing to show, and no error.
+            try (#"{"type":"mode","mode":"normal"}"# + "\n" + #"{"type":"user","isMeta":true,"message":{"role":"user","content":"x"}}"# + "\n")
+                .write(toFile: sample.path, atomically: true, encoding: .utf8)
+            #expect(try await sample.read().isEmpty)
+        }
+    }
+
     /// The same for a conversation in which only the steps have changed.
     @Test func turnsWithoutMessagesAreAnError() async throws {
         try await withAgentHome { home in

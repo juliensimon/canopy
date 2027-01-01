@@ -221,51 +221,116 @@ struct ConversationTests {
 
     // MARK: - Pi, which gives no sign
 
-    private func piFile(_ dir: String, _ id: String, cwd: String? = nil, folder: String? = nil) throws {
+    private func piFile(_ dir: String, _ id: String, cwd: String? = nil, folder: String? = nil, written: Date? = nil) throws {
         let name = "--" + (dir + "/work").dropFirst().replacing("/", with: "-") + "--"
         let folder = dir + "/.pi/agent/sessions/" + (folder ?? name)
         try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
         try (#"{"type":"session","version":3,"id":"\#(id)","cwd":"\#(cwd ?? dir + "/work")"}"# + "\n")
             .write(toFile: folder + "/2027-01-01T12-00-00-000Z_\(id).jsonl", atomically: true, encoding: .utf8)
-    }
-
-    @Test func piFollowsTheOnlyNewFile() async throws {
-        try await withState { state, dir in
-            try self.piFile(dir, UUID().uuidString.lowercased())
-            try await Task.sleep(for: .milliseconds(50))
-            let (tab, _) = try self.tab(state, .pi, self.a, dir)
-            state.refreshConversation(for: tab)
-            #expect(self.id(state, tab) == self.a, "older than the tab")
-
-            try self.piFile(dir, UUID().uuidString.lowercased(), cwd: "/elsewhere")
-            state.refreshConversation(for: tab)
-            #expect(self.id(state, tab) == self.a, "another folder")
-
-            try self.piFile(dir, self.b)
-            state.refreshConversation(for: tab)
-            #expect(self.id(state, tab) == self.b)
+        if let written {
+            try fm.setAttributes([.modificationDate: written], ofItemAtPath: folder + "/2027-01-01T12-00-00-000Z_\(id).jsonl")
         }
     }
 
-    @Test func piDoesNotGuessBetweenTwo() async throws {
+    /// What a tab's Pi does between "working" and "idle".
+    private func turn(_ terminal: TerminalSession, _ body: () throws -> Void) async throws {
+        try await Task.sleep(for: .milliseconds(30))
+        report(terminal, "state=working:app=pi")
+        try body()
+        report(terminal, "state=idle:app=pi")
+    }
+
+    @Test func piFollowsTheFileItsTurnWrote() async throws {
         try await withState { state, dir in
-            let (tab, _) = try self.tab(state, .pi, self.a, dir)
-            try self.piFile(dir, self.b)
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
             try self.piFile(dir, UUID().uuidString.lowercased())
+            try await self.turn(terminal) { try self.piFile(dir, UUID().uuidString.lowercased(), cwd: "/elsewhere") }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.a, "another turn's, and another folder's")
+
+            try await self.turn(terminal) { try self.piFile(dir, self.b) }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.b)
+            // `/resume`, back to one that is older.
+            try await self.turn(terminal) { try self.piFile(dir, self.a) }
             state.refreshConversation(for: tab)
             #expect(self.id(state, tab) == self.a)
+        }
+    }
+
+    /// The next turn tells.
+    @Test func piDoesNotGuessBetweenTwo() async throws {
+        try await withState { state, dir in
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
+            try await self.turn(terminal) {
+                try self.piFile(dir, self.b)
+                try self.piFile(dir, UUID().uuidString.lowercased())
+            }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.a)
+            try await self.turn(terminal) { try self.piFile(dir, self.b) }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.b)
         }
     }
 
     /// Someone else's Pi in the same folder, while this tab's goes on.
     @Test func piStaysWithAConversationThatGrows() async throws {
         try await withState { state, dir in
-            let (tab, _) = try self.tab(state, .pi, self.a, dir)
-            try self.piFile(dir, self.b)
-            try await Task.sleep(for: .milliseconds(50))
-            try self.piFile(dir, self.a)
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
+            try await self.turn(terminal) {
+                try self.piFile(dir, self.a)
+                try self.piFile(dir, self.b)
+            }
             state.refreshConversation(for: tab)
             #expect(self.id(state, tab) == self.a)
+        }
+    }
+
+    /// Return on `/help` in one tab, while another tab's first turn after
+    /// `/new` is still running. They would end up with each other's.
+    @Test func idlePiDoesNotTakeWhatAnotherTabStarted() async throws {
+        try await withState { state, dir in
+            let c = UUID().uuidString.lowercased()
+            let (first, working) = try self.tab(state, .pi, self.a, dir)
+            let (second, idle) = try self.tab(state, .pi, self.b, dir)
+            state.refreshConversation(for: second)
+            try await self.turn(working) { try self.piFile(dir, self.a) }
+            try await self.turn(idle) { try self.piFile(dir, self.b) }
+            try await self.turn(working) {
+                try self.piFile(dir, c)
+                state.refreshConversation(for: second)
+                #expect(self.id(state, second) == self.b)
+            }
+            state.refreshConversation(for: second)
+            #expect(self.id(state, second) == self.b)
+            state.refreshConversation(for: first)
+            #expect(self.id(state, first) == c)
+        }
+    }
+
+    /// Nothing was saved in this tab's turn, and then someone else's Pi went on.
+    @Test func whatIsWrittenAfterATurnIsNotFromIt() async throws {
+        try await withState { state, dir in
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
+            try await self.turn(terminal) { try self.piFile(dir, self.b, written: Date().addingTimeInterval(5)) }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.a)
+        }
+    }
+
+    /// A question in the middle does not end a turn.
+    @Test func aTurnGoesOnWhileItIsBlocked() async throws {
+        try await withState { state, dir in
+            let (tab, terminal) = try self.tab(state, .pi, self.a, dir)
+            try await self.turn(terminal) {
+                try self.piFile(dir, self.b)
+                self.report(terminal, "state=blocked:kind=permission:app=pi")
+                Thread.sleep(forTimeInterval: 1.2)
+                self.report(terminal, "state=working:app=pi")
+            }
+            state.refreshConversation(for: tab)
+            #expect(self.id(state, tab) == self.b)
         }
     }
 
@@ -320,9 +385,9 @@ struct ConversationTests {
             for agent in AgentKind.all {
                 let (tab, terminal) = try self.tab(state, agent, nil, dir)
                 if agent == .opencode { self.report(terminal, "state=idle:id=\(open):app=opencode") }
+                if agent == .pi { try await self.turn(terminal) { try self.piFile(dir, self.b) } }
                 tabs.append(tab)
             }
-            try self.piFile(dir, self.b)
             state.adoptClaudeIdentities([ClaudeAgent(
                 cwd: dir + "/work", sessionId: self.b, startedAt: Date().addingTimeInterval(60).timeIntervalSince1970 * 1000, pid: 7)])
             for tab in tabs {

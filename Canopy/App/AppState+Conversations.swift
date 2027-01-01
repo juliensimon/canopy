@@ -22,20 +22,22 @@ extension AppState {
 
         let found = terminal.reportedConversationId
             ?? agent.conversationId(openFiles: openFiles(group, agent.hasServer))
-            ?? newConversation(of: session, agent: agent, since: terminal.openedAt)
+            ?? conversation(of: session, agent: agent, writtenIn: terminal.lastTurn)
         guard let found, agent.isValidId(found), !isSame(found, session.agentSessionId),
               !isHeld(found, besides: sessionId) else { return }
         assignConversationId(found, to: sessionId)
     }
 
-    /// For an agent that gives no sign: the one conversation that appeared in
-    /// this folder. Two could each be this tab's, so then it stays where it is.
-    private func newConversation(of session: SessionInfo, agent: any AgentAdapter, since start: Date) -> String? {
-        guard let agentEnvironment else { return nil }
-        let new = agent.newConversationIds(
-            folder: session.workingDirectory, after: session.agentSessionId, since: start, in: agentEnvironment
+    /// For an agent that gives no sign: the one conversation its last turn can
+    /// have been in. With two it stays where it is, and the next turn tells.
+    private func conversation(
+        of session: SessionInfo, agent: any AgentAdapter, writtenIn turn: ClosedRange<Date>?
+    ) -> String? {
+        guard let agentEnvironment, let turn else { return nil }
+        let found = agent.conversationIds(
+            folder: session.workingDirectory, writtenIn: turn, insteadOf: session.agentSessionId, in: agentEnvironment
         ).filter { !isHeld($0, besides: session.id) }
-        return new.count == 1 ? new[0] : nil
+        return found.count == 1 ? found[0] : nil
     }
 
     /// The conversation to go on with in a folder. Nil if a tab is already on it:

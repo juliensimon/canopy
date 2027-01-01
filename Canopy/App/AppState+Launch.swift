@@ -13,13 +13,16 @@ enum LaunchPlan: Equatable {
 extension AppState {
     // MARK: - Installed agents
 
-    /// Asks the shell once; later calls get the same answer.
+    /// Asks the shell once; later calls get the same answer. If there was none
+    /// in time, a later call asks again.
     @discardableResult
     func loadAgentEnvironment(again: Bool = false) async -> AgentEnvironment {
-        if !again, let agentEnvironment { return agentEnvironment }
-        let load = (again ? nil : environmentLoad) ?? Task { await AgentEnvironment.load() }
+        if !again, let agentEnvironment, agentEnvironment.isComplete || Date().timeIntervalSince(shellAskedAt) < environmentPause { return agentEnvironment }
+        let load = (again ? nil : environmentLoad) ?? Task { await askLoginShell() }
         environmentLoad = load
         let loaded = await load.value
+        if environmentLoad == load { environmentLoad = nil }
+        shellAskedAt = Date()
         agentEnvironment = loaded
         return loaded
     }

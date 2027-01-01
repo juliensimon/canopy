@@ -1,7 +1,33 @@
 import Foundation
 
 /// A conversation's tokens are there, but not in a form that can be counted.
-struct UncountedUsage: Error { let reason: String }
+struct UncountedUsage: Error {
+    let reason: String
+    static let newFormat = UncountedUsage(reason: "saved in a format this version of Canopy does not know")
+}
+
+/// Tells "nothing used yet" from "not understood". Zero for the second would be
+/// wrong, and would look right.
+private struct Contents {
+    var hasLines = false, isKnown = false, hasAnswer = false
+
+    mutating func note(_ line: UnsafeRawBufferPointer) {
+        guard !isKnown else { return }
+        isKnown = JSONLines.contains(line, "\"type\"")
+        // Not for one that is still being written.
+        if !isKnown, !hasLines { hasLines = JSONLines.object(line) != nil }
+    }
+
+    func check(_ requests: [TokenEvent]) throws {
+        if requests.isEmpty, hasAnswer || (hasLines && !isKnown) { throw UncountedUsage.newFormat }
+    }
+}
+
+/// The counts an agent's answer always has.
+private func counts(_ usage: Any?, _ input: String, _ output: String) -> [String: Any]? {
+    guard let usage = usage as? [String: Any], usage[input] is NSNumber, usage[output] is NSNumber else { return nil }
+    return usage
+}
 
 /// Anything can be in these files, and adding up absurd numbers would crash.
 private func number(_ value: Any?) -> Int { tokens((value as? NSNumber)?.intValue) }
@@ -48,12 +74,17 @@ extension ClaudeAdapter {
     func usage(in file: String) throws -> [ConversationUsage] {
         var requests: [TokenEvent] = []
         var places: [String: Int] = [:]
+        var contents = Contents()
         try JSONLines.forEach(in: file) { line in
-            guard JSONLines.contains(line, "\"assistant\""), JSONLines.contains(line, "\"usage\""),
-                  let entry = JSONLines.object(line), entry["type"] as? String == "assistant",
-                  let message = entry["message"] as? [String: Any], let usage = message["usage"] as? [String: Any],
-                  // Claude Code's own messages, such as errors.
-                  message["model"] as? String != "<synthetic>",
+            contents.note(line)
+            guard JSONLines.contains(line, "\"assistant\""), !contents.hasAnswer || JSONLines.contains(line, "\"usage\""),
+                  let entry = JSONLines.object(line), let message = entry["message"] as? [String: Any] else { return }
+            let isAnswer = entry["type"] as? String == "assistant", model = message["model"] as? String
+            // Its notes about requests have a role too, but name no model. Its
+            // own messages, such as errors, name this one.
+            guard isAnswer || (message["role"] as? String == "assistant" && model != nil), model != "<synthetic>" else { return }
+            contents.hasAnswer = true
+            guard isAnswer, let usage = counts(message["usage"], "input_tokens", "output_tokens"),
                   let date = date(entry["timestamp"] as? String) else { return }
             let count = TokenCount(input: number(usage["input_tokens"]), cacheWrite: number(usage["cache_creation_input_tokens"]),
                                    cacheRead: number(usage["cache_read_input_tokens"]), output: number(usage["output_tokens"]))
@@ -64,9 +95,10 @@ extension ClaudeAdapter {
                 requests[place] = TokenEvent(id: id, date: first.date, model: first.model, count: first.count.combined(count, max))
             } else {
                 places[id] = requests.count
-                requests.append(TokenEvent(id: id, date: date, model: message["model"] as? String ?? "unknown", count: count))
+                requests.append(TokenEvent(id: id, date: date, model: model ?? "unknown", count: count))
             }
         }
+        try contents.check(requests)
         return [ConversationUsage(key: usageKey(file), isHelper: file.contains("/subagents/"), requests: requests)]
     }
 }
@@ -98,11 +130,15 @@ extension CodexAdapter {
         var requests: [TokenEvent] = []
         var found: Set<String> = []
         var hasOnlyTotals = false
+        var contents = Contents()
         let end = try JSONLines.forEach(in: file, from: start) { line in
+            contents.note(line)
             if JSONLines.contains(line, "\"token_count\"") { hasOnlyTotals = true }
             guard JSONLines.contains(line, "\"token_usage_record\""), let entry = JSONLines.object(line),
-                  entry["type"] as? String == "token_usage_record",
-                  let record = entry["payload"] as? [String: Any], let usage = record["usage"] as? [String: Any],
+                  entry["type"] as? String == "token_usage_record" else { return }
+            contents.hasAnswer = true
+            guard let record = entry["payload"] as? [String: Any],
+                  let usage = counts(record["usage"], "input_tokens", "output_tokens"),
                   let time = entry["timestamp"] as? String, let date = date(time) else { return }
             let id = record["response_id"] as? String ?? "\(usageKey(file))#\(time)"
             guard found.insert(id).inserted else { return }
@@ -112,7 +148,10 @@ extension CodexAdapter {
                 count: TokenCount(input: max(0, number(usage["input_tokens"]) - read - write), cacheWrite: write,
                                   cacheRead: read, output: number(usage["output_tokens"]))))
         }
-        if start == 0, requests.isEmpty, hasOnlyTotals { throw UncountedUsage(reason: "saved by an older Codex") }
+        if start == 0 {
+            if requests.isEmpty, hasOnlyTotals { throw UncountedUsage(reason: "saved by another version of Codex") }
+            try contents.check(requests)
+        }
         return [ConversationUsage(key: usageKey(file), isHelper: Self.isHelper(file), requests: requests, end: end)]
     }
 }
@@ -134,12 +173,14 @@ extension VibeAdapter {
     func usage(in file: String) throws -> [ConversationUsage] {
         let summary = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file))) as? [String: Any]
         guard let entry = summary?["entry"] as? [String: Any], let session = entry["session"] as? [String: Any] else {
-            throw UncountedUsage(reason: "saved in a format this version of Canopy does not know")
+            throw UncountedUsage.newFormat
         }
         var conversation = ConversationUsage(key: usageKey(file), isHelper: session["parentSessionId"] is String, requests: [])
         // Null until the first answer.
-        if let usage = session["tokenUsage"] as? [String: Any],
-           let date = date(milliseconds: (session["updatedAt"] as? NSNumber)?.doubleValue) {
+        if !(session["tokenUsage"] is NSNull) {
+            guard let usage = counts(session["tokenUsage"], "inputTokens", "outputTokens"),
+                  let date = date(milliseconds: (session["updatedAt"] as? NSNumber)?.doubleValue)
+            else { throw UncountedUsage.newFormat }
             let read = number(usage["cachedInputTokens"])
             conversation.requests = [TokenEvent(
                 id: file, date: date,
@@ -164,10 +205,13 @@ extension PiAdapter {
     /// Branches that were left are counted too: their tokens were used.
     func usage(in file: String) throws -> [ConversationUsage] {
         var requests: [TokenEvent] = []
+        var contents = Contents()
         try JSONLines.forEach(in: file) { line in
-            guard JSONLines.contains(line, "\"usage\""), let entry = JSONLines.object(line),
-                  let message = entry["message"] as? [String: Any], message["role"] as? String == "assistant",
-                  let usage = message["usage"] as? [String: Any], let time = entry["timestamp"] as? String,
+            contents.note(line)
+            guard JSONLines.contains(line, "\"assistant\""), let entry = JSONLines.object(line),
+                  let message = entry["message"] as? [String: Any], message["role"] as? String == "assistant" else { return }
+            contents.hasAnswer = true
+            guard let usage = counts(message["usage"], "input", "output"), let time = entry["timestamp"] as? String,
                   let date = date(time) else { return }
             requests.append(TokenEvent(
                 // An entry's id is short enough to come up twice.
@@ -176,6 +220,7 @@ extension PiAdapter {
                 count: TokenCount(input: number(usage["input"]), cacheWrite: number(usage["cacheWrite"]),
                                   cacheRead: number(usage["cacheRead"]), output: number(usage["output"]))))
         }
+        try contents.check(requests)
         return [ConversationUsage(key: usageKey(file), requests: requests)]
     }
 }
@@ -204,6 +249,8 @@ extension OpenCodeAdapter {
             WHERE m.type = 'assistant' AND (?1 = '' OR s.id = ?1 OR s.parent_id = ?1)
             ORDER BY m.session_id, m.seq
             """, [conversation ?? ""])
+        // An answer has these from its start, as zeros.
+        if !rows.isEmpty, rows.allSatisfy({ $0[5] == nil || $0[8] == nil }) { throw UncountedUsage.newFormat }
         var found: [ConversationUsage] = []
         for row in rows {
             guard let session = row[0], let id = row[2], let date = date(milliseconds: row[3].flatMap(Double.init)) else { continue }

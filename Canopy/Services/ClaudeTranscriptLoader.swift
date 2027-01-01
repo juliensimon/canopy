@@ -88,16 +88,18 @@ enum ClaudeTranscriptLoader {
 
     static func load(path: String) throws -> [TranscriptMessage] {
         var messages: [TranscriptMessage] = []
-        var isKnown = false, hasLines = false
+        var isKnown = false, hasLines = false, hasOtherTurns = false
         try JSONLines.forEach(in: path) { line in
             guard let obj = JSONLines.object(line) else { return }
             hasLines = true
-            isKnown = isKnown || obj["type"] is String
+            let type = obj["type"] as? String
+            isKnown = isKnown || type != nil
+            if type != "user", type != "assistant", (obj["message"] as? [String: Any])?["content"] != nil { hasOtherTurns = true }
             if let message = parseEntry(obj, line: String(decoding: line, as: UTF8.self)) {
                 messages.append(message)
             }
         }
-        if hasLines, !isKnown { throw UnreadableTranscript.newFormat(ClaudeAdapter()) }
+        if messages.isEmpty, hasOtherTurns || (hasLines && !isKnown) { throw UnreadableTranscript.newFormat(ClaudeAdapter()) }
         return messages
     }
 

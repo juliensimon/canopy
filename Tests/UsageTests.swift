@@ -103,7 +103,7 @@ import Testing
     private static let odd: [(String, String, Int)] = {
         func line(_ rest: String) -> String { #"{"type":"assistant","# + rest + "}\n" }
         let time = #""timestamp":"2027-01-01T10:00:00Z","#
-        let nine = #""message":{"model":"m","usage":{"output_tokens":9}}"#
+        let nine = #""message":{"model":"m","usage":{"input_tokens":0,"output_tokens":9}}"#
         var odd: [(String, String, Int)] = []
         odd.append(("a line that is not JSON", "nonsense\n", 0))
         odd.append(("no requests", #"{"type":"user","message":{"role":"user","content":"hello"}}"# + "\n", 0))
@@ -116,7 +116,8 @@ import Testing
         odd.append(("numbers that are not", line(time + #""message":{"model":"m","usage":{"output_tokens":"9","input_tokens":null}}"#), 0))
         odd.append(("numbers nobody can use", String(repeating: line(time + #""message":{"model":"m","usage":{"output_tokens":9223372036854775807,"input_tokens":-9223372036854775808}}"#), count: 2), 0))
         odd.append(("a time nobody lives in", line(#""timestamp":"9999-01-01T00:00:00Z","# + nine), 0))
-        odd.append(("only some of the numbers", line(time + nine), 9))
+        // Half a count would be wrong, and nobody would see it.
+        odd.append(("only some of the numbers", line(time + #""message":{"model":"m","usage":{"output_tokens":9}}"#), 0))
         odd.append(("a time in another zone", line(#""timestamp":"2027-01-01T12:00:00.000+02:00","# + nine), 9))
         odd.append(("no line end", String(line(time + nine).dropLast()), 9))
         odd.append(("Windows line ends", line(time + nine).replacing("\n", with: "\r\n"), 9))
@@ -426,6 +427,52 @@ import Testing
             let report = await report(home)
             #expect(report.unreadable[.opencode] != nil)
             #expect(report.total.used == 0)
+        }
+    }
+
+    /// An update changed the whole file, or only what the counts are called.
+    /// Zero would look as if nothing had been used.
+    @Test(arguments: AgentKind.all, [false, true]) func unknownCountsAreNotZero(kind: AgentKind, onlyTheirNames: Bool) async throws {
+        try await withAgentHome { home in
+            let sample = try AgentSample(kind, in: home)
+            let file = kind == .vibe ? sample.path + "/listing-summary.json" : sample.path
+            if kind == .opencode {
+                try AgentSample.run("UPDATE session_message SET data = replace(data, '\(onlyTheirNames ? "\"input\"" : "\"tokens\"")', '\"other\"')", in: file)
+            } else if onlyTheirNames {
+                let names = [AgentKind.claude: "input_tokens", .codex: "input_tokens", .vibe: "inputTokens", .pi: "input"]
+                try String(contentsOfFile: file, encoding: .utf8).replacing("\"\(try #require(names[kind]))\"", with: "\"other\"")
+                    .write(toFile: file, atomically: true, encoding: .utf8)
+            } else {
+                try (#"{"new":"format","tokens":{"in":1000,"out":50}}"# + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+            }
+            let report = await report(home)
+            #expect(report.unreadable[kind] != nil)
+            #expect(report.total.used == 0)
+            // The same in Session Info.
+            #expect(throws: UncountedUsage.self) {
+                try UsageService.conversation(kind: kind, id: sample.id, folder: sample.folder, in: sample.environment)
+            }
+        }
+    }
+
+    /// Really nothing so far: only a question, a file that is being created, an
+    /// error of Claude Code's own, or a request that failed.
+    @Test(arguments: [
+        (AgentKind.claude, #"{"type":"user","message":{"role":"user","content":"hi"}}"#),
+        (.claude, #"{"type":"assistant","timestamp":"2027-01-01T12:00:00Z","message":{"role":"assistant","model":"<synthetic>"}}"#),
+        (.claude, #"{"type":"api-request-blob","message":{"role":"assistant"}}"#),
+        (.claude, #"{"ty"#), (.claude, ""), (.codex, ""), (.pi, ""),
+        (.codex, #"{"timestamp":"2027-01-01T12:00:00Z","type":"response_item","payload":{"type":"message","role":"user"}}"#),
+        (.pi, #"{"type":"message","message":{"role":"user"}}"#),
+        (.vibe, #"{"entry":{"session":{"tokenUsage":null}}}"#),
+    ]) func nothingYetIsZero(kind: AgentKind, text: String) async throws {
+        try await withAgentHome { home in
+            let sample = try AgentSample(kind, in: home)
+            let file = kind == .vibe ? sample.path + "/listing-summary.json" : sample.path
+            try text.write(toFile: file, atomically: true, encoding: .utf8)
+            #expect(await report(home).unreadable[kind] == nil)
+            let usage = try UsageService.conversation(kind: kind, id: sample.id, folder: sample.folder, in: sample.environment)
+            #expect(usage.count == TokenCount())
         }
     }
 

@@ -25,10 +25,10 @@ protocol AgentAdapter: Sendable {
     var hasServer: Bool { get }
     /// The conversation an agent is on, from the files it has open.
     func conversationId(openFiles: [String]) -> String?
-    /// Conversations started in `folder` after `start`, and after `current` was
-    /// last written to. Only for an agent that gives no other sign.
-    func newConversationIds(
-        folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
+    /// What was written to in `folder` during a turn of this tab, if that was
+    /// not `current`. Only for an agent that gives no other sign.
+    func conversationIds(
+        folder: String, writtenIn turn: ClosedRange<Date>, insteadOf current: String?, in environment: AgentEnvironment
     ) -> [String]
     /// Changes when the conversation does. Nil when nothing has been saved.
     func transcriptStamp(id: String, folder: String, in environment: AgentEnvironment) -> String?
@@ -58,8 +58,8 @@ extension AgentAdapter {
     var reportedName: String { kind.rawValue }
     var hasServer: Bool { false }
     func conversationId(openFiles: [String]) -> String? { nil }
-    func newConversationIds(
-        folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
+    func conversationIds(
+        folder: String, writtenIn turn: ClosedRange<Date>, insteadOf current: String?, in environment: AgentEnvironment
     ) -> [String] { [] }
 
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }

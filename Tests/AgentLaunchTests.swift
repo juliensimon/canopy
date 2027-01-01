@@ -168,6 +168,28 @@ struct AgentLaunchTests {
         }
     }
 
+    /// A Mac that is busy for a moment. Without an answer Canopy knows neither
+    /// where Claude is nor which folders the agents use.
+    @Test func aShellThatDidNotAnswerIsAskedAgain() async throws {
+        try await withState { state, dir in
+            var answers = [false, true, false]
+            var asked = 0
+            state.askLoginShell = {
+                asked += 1
+                return AgentEnvironment(home: dir, isComplete: answers.removeFirst())
+            }
+            state.agentEnvironment = nil
+            #expect(await !state.loadAgentEnvironment().isComplete)
+            // Not for each tab that is being restored: it can take 5 seconds.
+            #expect(await !state.loadAgentEnvironment().isComplete)
+            #expect(asked == 1)
+            state.environmentPause = 0
+            #expect(await state.loadAgentEnvironment().isComplete)
+            #expect(await state.loadAgentEnvironment().isComplete)
+            #expect(asked == 2)
+        }
+    }
+
     /// Session, project, global: whichever decides, an unknown sandbox stops it.
     @Test func unknownSandboxNeverMeansOff() async throws {
         try await withState { state, dir in

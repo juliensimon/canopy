@@ -69,6 +69,11 @@ final class TerminalSession: ObservableObject {
     /// not worth asking about.
     private var conversationMayHaveChanged = false
 
+    /// When the agent last worked, from its first report to the one that ended
+    /// it. Waiting for an answer is part of it.
+    private(set) var lastTurn: ClosedRange<Date>?
+    private var turnStart: Date?
+
     /// Who is reading the terminal right now. Replaced in tests.
     lazy var foreground: @MainActor () -> TerminalForeground = { [weak self] in
         guard let process = self?.terminalView?.process, process.childfd >= 0 else { return .none }
@@ -448,6 +453,12 @@ final class TerminalSession: ObservableObject {
     private func show(_ status: AgentStatus?) {
         guard status != agentStatus else { return }
         agentStatus = status
+        if [.working, .blocked].contains(status?.state) {
+            turnStart = turnStart ?? Date()
+        } else if let start = turnStart {
+            lastTurn = start...max(start, Date())
+            turnStart = nil
+        }
         idleTimer?.cancel()
         justFinishedTimer?.cancel()
         setActivity(SessionActivity(status))

@@ -10,27 +10,28 @@ struct PiAdapter: AgentAdapter {
 
     func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool? { nil }
 
-    /// Pi neither keeps its file open nor names it. But a conversation that goes
-    /// on is written to, so a file started after that is another one.
-    func newConversationIds(
-        folder: String, after current: String?, since start: Date, in environment: AgentEnvironment
+    /// Pi neither keeps its file open nor names it. But it writes to it in each
+    /// turn. So when this tab had a turn and its conversation did not grow, it
+    /// is on another: a new one, a fork, or one it went back to.
+    func conversationIds(
+        folder: String, writtenIn turn: ClosedRange<Date>, insteadOf current: String?, in environment: AgentEnvironment
     ) -> [String] {
         let folder = SandboxBackend.realResolvedPath(folder)
-        let files = Self.conversations(in: folder, environment)
-        let lastWritten = current.flatMap { id in
-            files.first { $0.lastPathComponent.hasSuffix("_\(id).jsonl") }
-        }.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        let since = max(start, lastWritten ?? start)
-
         struct Header: Decodable { let id: String; let cwd: String }
-        return files.compactMap { file in
-            guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate, created > since,
+        var found: [String] = []
+        for file in Self.conversations(in: folder, environment) {
+            // The last line can come just after the report.
+            guard let written = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  written >= turn.lowerBound else { continue }
+            if let current, file.lastPathComponent.hasSuffix("_\(current).jsonl") { return [] }
+            guard written <= turn.upperBound.addingTimeInterval(1),
                   let first = JSONLines.first(of: file.path),
                   let header = try? JSONDecoder().decode(Header.self, from: first),
                   // Two folders can share a name: `/a/b-c` and `/a-b/c`.
-                  SandboxBackend.realResolvedPath(header.cwd) == folder, header.id != current else { return nil }
-            return header.id
+                  SandboxBackend.realResolvedPath(header.cwd) == folder else { continue }
+            found.append(header.id)
         }
+        return found
     }
 
     /// `sessions/--<folder>--/<time>_<id>.jsonl`
@@ -38,7 +39,7 @@ struct PiAdapter: AgentAdapter {
         let name = folder.drop { $0 == "/" }.map { "/\\:".contains($0) ? "-" : String($0) }.joined()
         let sessions = URL(fileURLWithPath: environment.folder(.pi)).appendingPathComponent("sessions/--\(name)--")
         return ((try? FileManager.default.contentsOfDirectory(
-            at: sessions, includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey])) ?? [])
+            at: sessions, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
             .filter { $0.pathExtension == "jsonl" }
     }
 

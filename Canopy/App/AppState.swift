@@ -107,6 +107,11 @@ final class AppState: ObservableObject {
     /// Which agents are installed. Nil until the shell has been asked.
     @Published var agentEnvironment: AgentEnvironment?
     var environmentLoad: Task<AgentEnvironment, Never>?
+    /// Replaced in tests.
+    var askLoginShell: () async -> AgentEnvironment = { await AgentEnvironment.load() }
+    /// How long an answer that did not come is believed.
+    var environmentPause: TimeInterval = 30
+    var shellAskedAt = Date.distantPast
 
     private let git = GitService()
 
