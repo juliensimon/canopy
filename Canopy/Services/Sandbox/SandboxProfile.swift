@@ -32,10 +32,8 @@ struct SandboxProfile: Equatable, Sendable {
     /// The part of it that belongs to this session: for a worktree its private
     /// folder, otherwise all of it.
     var ownGitFolder: String?
-    /// Folders whose sockets may be connected to.
+    /// Sockets, or folders with them, that may be connected to.
     var reachableSockets: [String] = []
-    /// The one in the parameter `SSH`, which only the tab's shell knows.
-    var reachesSSHAgent = false
     var network = Network.internet
 
     /// For `Process`, whose programs have no terminal.
@@ -85,7 +83,6 @@ struct SandboxProfile: Equatable, Sendable {
         rules += Self.rule("deny mach-lookup", Self.services.map { Self.filter("global-name", $0) })
 
         let sockets = reachableSockets.map { "(remote unix-socket \(Self.filter("subpath", Self.real($0))))" }
-            + (reachesSSHAgent ? [#"(remote unix-socket (literal (param "SSH")))"#] : [])
         switch network {
         case .internet:
             rules.append("(deny network-outbound (remote unix-socket))")

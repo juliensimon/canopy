@@ -121,6 +121,7 @@ struct HelpView: View {
                     concept("What Doesn't Work (Canopy sandbox)", """
                             • Pushing with an SSH key or gh, unless you allow it in the project's settings. An agent can then use your SSH agent and GitHub sign-in everywhere.
                             • Signed commits. With an SSH key they work if pushing is allowed.
+                            • Your SSH agent, if its socket is in a temporary folder where agents could replace it. The usual places are fine.
                             • Setting up a submodule for the first time. Commits don't work if the session's folder is itself a submodule.
                             • Sandboxes inside the sandbox. Use swift build --disable-sandbox.
                             • ps, sudo, disk images, Shortcuts, and pasting images with Ctrl+V.

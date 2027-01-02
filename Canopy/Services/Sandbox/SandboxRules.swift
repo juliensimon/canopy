@@ -47,7 +47,9 @@ enum SandboxRules {
     /// `xcrun_db` decides which compiler and git the whole Mac uses.
     static func temporary() -> (writable: [String], exceptPrefixes: [String]) {
         var writable = ["/private/tmp", "/private/var/tmp"]
-        var except = ["/private/tmp/canopy-", "/private/tmp/claude-", "/private/tmp/tmux-", "/private/tmp/com.apple.launchd."]
+        var except = [
+            "/private/tmp/canopy-", "/private/tmp/claude-", "/private/tmp/tmux-", "/private/tmp/ssh-", "/private/tmp/com.apple.launchd.",
+        ]
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         if confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0,
            let resolved = realpath(buffer, nil) {
@@ -66,7 +68,7 @@ extension SandboxRules {
     /// What an agent in a folder may touch.
     static func profile(
         agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String,
-        added: SandboxAdditions = SandboxAdditions(), in environment: AgentEnvironment
+        added: SandboxAdditions = SandboxAdditions(), sshSocket: String? = nil, in environment: AgentEnvironment
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
@@ -78,7 +80,23 @@ extension SandboxRules {
             hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
-            reachableSockets: [folder, files.temporary], reachesSSHAgent: added.allowsPush)
+            reachableSockets: [folder, files.temporary] + [sshSocket].compactMap { $0 })
+    }
+
+    /// The socket of the person's SSH agent, unless agents could put a link to
+    /// another program's in its place.
+    static func sshSocket(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let shared = temporary()
+        var step = path
+        while step.count > 1 {
+            let isOpen = SandboxProfile.places(step).contains { place in
+                shared.writable.contains { isInside(place, $0) && place != $0 } && !shared.exceptPrefixes.contains { place.hasPrefix($0) }
+            }
+            if isOpen { return nil }
+            step = (step as NSString).deletingLastPathComponent
+        }
+        return SandboxBackend.realResolvedPath(path)
     }
 
     /// What `ssh` needs besides the agent that has the keys.
@@ -177,12 +195,11 @@ extension SandboxRules {
                 "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
             ]) { $1 }
         }
-        let ssh = allowsPush ? #"-D SSH="$(/bin/realpath "$SSH_AUTH_SOCK" 2>/dev/null || echo /dev/null)" "# : ""
         let dropped = dropped.filter { !allowsPush || $0 != "SSH_AUTH_SOCK" }
         let pipe = withToken ? "7< \(SandboxBackend.shellSingleQuoted(files.token)) " : ""
         let variables = set.sorted { $0.key < $1.key }
             .map { "\($0.key)=\(SandboxBackend.shellSingleQuoted($0.value))" }
-        return (["/usr/bin/sandbox-exec \(pipe)\(ssh)-D TTY=\(terminal) -f", SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
+        return (["/usr/bin/sandbox-exec \(pipe)-D TTY=\(terminal) -f", SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
             + dropped.map { "-u \($0)" } + variables).joined(separator: " ")
     }
 

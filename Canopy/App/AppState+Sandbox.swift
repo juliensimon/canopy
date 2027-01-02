@@ -9,11 +9,11 @@ extension AppState {
         sandboxFiles(of: id).remove()
     }
 
-    func sandboxProfile(for session: SessionInfo) -> SandboxProfile {
+    func sandboxProfile(for session: SessionInfo, sshSocket: String? = nil) -> SandboxProfile {
         guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
         return SandboxRules.profile(
             agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
-            configDir: configDir, added: sandboxAdditions(for: session), in: knownEnvironment)
+            configDir: configDir, added: sandboxAdditions(for: session), sshSocket: sshSocket, in: knownEnvironment)
     }
 
     /// What the person added to the sandbox. A folder that is not there, such as
@@ -92,8 +92,9 @@ extension AppState {
                 try Data(file.text.utf8).write(to: URL(fileURLWithPath: file.path), options: .withoutOverwriting)
                 chmod(file.path, 0o600)
             }
-            try sandboxFiles(of: session.id).write(sandboxProfile(for: session).text)
-            try await prepareGitHub(for: session)
+            let access = sandboxAdditions(for: session).allowsPush ? await pushAccess() : nil
+            try sandboxFiles(of: session.id).write(sandboxProfile(for: session, sshSocket: access?.sshSocket).text)
+            try prepareGitHub(for: session, access)
             return nil
         } catch {
             return "Canopy could not set up the sandbox, so \(session.agent.displayName) was not started (\(error.localizedDescription))."
@@ -143,23 +144,52 @@ extension AppState {
 
     func closePipe(of id: UUID) { secretPipes.removeValue(forKey: id)?.close() }
 
+    /// Saves the token and starts every tab that waits for it. Returns what is
+    /// wrong with it.
+    func saveClaudeToken(_ text: String) async -> String? {
+        // A terminal breaks it into lines.
+        let token = text.filter { !$0.isWhitespace }
+        guard !token.hasPrefix("sk-ant-api") else {
+            return "This is an API key. Put it in your shell's ANTHROPIC_API_KEY instead, or paste the token that `claude setup-token` prints."
+        }
+        guard token.wholeMatch(of: #/[A-Za-z0-9._~+/-]+=*/#) != nil else {
+            return "Paste only the token that `claude setup-token` prints. It starts with sk-ant-oat."
+        }
+        let store = claudeToken
+        do { try await Task.detached { try store.save(token) }.value } catch { return error.localizedDescription }
+        for (id, terminal) in terminalSessions where terminal.claudeTokenNeeded { retrySession(id) }
+        return nil
+    }
+
     // MARK: - Pushing
+
+    /// What the person pushes with, which their shell knows. Either can be
+    /// missing: `ssh` and `gh` say so themselves then.
+    private func pushAccess() async -> (sshSocket: String?, gitHubToken: String?) {
+        let (begin, end) = ("canopy-push-begin", "canopy-push-end")
+        let answer = await AgentEnvironment.ask(
+            "printf '\\n%s\\n%s\\n' '\(begin)' \"$SSH_AUTH_SOCK\"; gh auth token --hostname github.com 2>/dev/null; printf '\\n%s\\n' '\(end)'",
+            until: end, home: knownEnvironment.home, deadline: 10)
+        let lines = answer.components(separatedBy: "\n").drop { $0 != begin }.dropFirst().prefix { $0 != end }
+        return (
+            lines.first.flatMap(SandboxRules.sshSocket),
+            lines.dropFirst().first { $0.wholeMatch(of: #/[A-Za-z0-9_.-]{20,}/#) != nil })
+    }
 
     /// `gh` keeps its sign-in in the Keychain too. Not handed on in a variable,
     /// as it could be: agents that may not push can read those of this one. Not
     /// through a pipe either, because `gh` can run several times at once. Only
     /// this session's agent and programs without a sandbox can read the file,
     /// and those can ask `gh` itself.
-    private func prepareGitHub(for session: SessionInfo) async throws {
+    private func prepareGitHub(for session: SessionInfo, _ access: (sshSocket: String?, gitHubToken: String?)?) throws {
         let files = FileManager.default, folder = sandboxFiles(of: session.id).gitHub
         try? files.removeItem(atPath: folder)
-        guard sandboxAdditions(for: session).allowsPush else { return }
-        let token = await gitHubToken()
+        guard let access else { return }
         try files.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try (URL(fileURLWithPath: folder) as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
         // Without its version `gh` would want to change the file.
         try "version: \"1\"\n".write(toFile: folder + "/config.yml", atomically: true, encoding: .utf8)
-        guard let token else { return }
+        guard let token = access.gitHubToken else { return }
         // That name fits every account.
         let hosts = """
             github.com:
@@ -180,32 +210,5 @@ extension AppState {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: sandboxRoot)) ?? [] {
             try? FileManager.default.removeItem(atPath: sandboxRoot + "/" + name + "/gh")
         }
-    }
-
-    /// Nil when `gh` is not there or not signed in. It says so itself then.
-    private func gitHubToken() async -> String? {
-        let (begin, end) = ("canopy-github-begin", "canopy-github-end")
-        let answer = await AgentEnvironment.ask(
-            "printf '\\n%s\\n' '\(begin)'; gh auth token --hostname github.com 2>/dev/null; printf '\\n%s\\n' '\(end)'",
-            until: end, home: knownEnvironment.home, deadline: 10)
-        let lines = answer.components(separatedBy: "\n").drop { $0 != begin }.dropFirst().prefix { $0 != end }
-        return lines.first { $0.wholeMatch(of: #/[A-Za-z0-9_.-]{20,}/#) != nil }
-    }
-
-    /// Saves the token and starts every tab that waits for it. Returns what is
-    /// wrong with it.
-    func saveClaudeToken(_ text: String) async -> String? {
-        // A terminal breaks it into lines.
-        let token = text.filter { !$0.isWhitespace }
-        guard !token.hasPrefix("sk-ant-api") else {
-            return "This is an API key. Put it in your shell's ANTHROPIC_API_KEY instead, or paste the token that `claude setup-token` prints."
-        }
-        guard token.wholeMatch(of: #/[A-Za-z0-9._~+/-]+=*/#) != nil else {
-            return "Paste only the token that `claude setup-token` prints. It starts with sk-ant-oat."
-        }
-        let store = claudeToken
-        do { try await Task.detached { try store.save(token) }.value } catch { return error.localizedDescription }
-        for (id, terminal) in terminalSessions where terminal.claudeTokenNeeded { retrySession(id) }
-        return nil
     }
 }

@@ -96,7 +96,7 @@ Canopy validates the required tools before enabling a backend and shows a specif
 
 Claude Code's own sandbox, built on macOS Seatbelt. **Nothing to install** — no image, no daemon, no Docker. Session resume works, because Claude runs as an ordinary host process and its transcripts land in the usual place.
 
-The command becomes `claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}' [claude-flags]`.
+The command becomes `claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}' [claude-flags]`.
 
 - `allowUnsandboxedCommands: false` is set explicitly because the CLI **defaults it to true**. Without it, a command the sandbox denies is simply retried outside the sandbox — and Canopy's default `--permission-mode auto` approves that retry automatically, which would make the sandbox advisory
 - `--settings` *merges* with your own settings, so your `allowedDomains`, `excludedCommands` and filesystem allowlist still apply. Widen the allowlist in-session with `/sandbox`

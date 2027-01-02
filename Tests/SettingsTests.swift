@@ -421,7 +421,7 @@ struct SettingsTests {
             claudeFlags: "--permission-mode auto", sbxFlags: "",
             containerImage: "", containerFlags: "", disableAltScreen: false
         )
-        #expect(command == #"claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}' --permission-mode auto"#)
+        #expect(command == #"claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}' --permission-mode auto"#)
     }
 
     /// Malformed JSON makes claude exit at startup with an error the user

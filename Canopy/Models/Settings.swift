@@ -39,8 +39,12 @@ enum SandboxBackend: String, Codable {
     /// to merge from the user's own settings; this key is the difference
     /// between "sandboxed" and "sandboxed unless the agent asks nicely", and
     /// the user picked a sandbox.
+    ///
+    /// Canopy's own folder is closed as well: the sign-ins of other sessions
+    /// are in it. The second key is for Claude's Read tool, which that sandbox
+    /// is not around.
     private var sandboxSettingsJSON: String {
-        #"{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}"#
+        #"{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}"#
     }
 
     /// Runs the agent in a virtual machine, which brings its own copy of it.

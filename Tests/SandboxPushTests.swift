@@ -15,10 +15,10 @@ struct SandboxPushTests {
         let socket: String
         private let process = Process(), folder: String
 
-        init(key: String) throws {
-            // A socket's path may have only 104 characters. `/tmp` is a link,
-            // as `/var` is, where macOS has the real one.
-            folder = "/tmp/cnpy-\(UUID().uuidString.prefix(8))"
+        /// Where `ssh-agent` itself puts it. A socket's path may have only 104
+        /// characters. `/tmp` is a link, as `/var` is, where macOS has its own.
+        init(key: String, in parent: String = "/tmp/ssh-") throws {
+            folder = parent + UUID().uuidString.prefix(8)
             socket = folder + "/a b"
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-agent")
@@ -63,7 +63,9 @@ struct SandboxPushTests {
             """, to: "bin/gh")
         chmod(ground.home + "/bin/gh", 0o755)
         // Noise, and a program that holds the output open.
-        for file in [".zshrc", ".bash_profile"] { try ground.write("echo hello\nexport PATH=\(ground.home)/bin:$PATH\nsleep 20 &\n", to: file) }
+        for file in [".zshrc", ".bash_profile"] {
+            try ground.write("echo hello\nexport PATH=\(ground.home)/bin:$PATH\nexport SSH_AUTH_SOCK=\"$(cat ~/socket 2>/dev/null)\"\nsleep 20 &\n", to: file)
+        }
         let state = AppState(configDir: ground.home + "/.config/canopy")
         state.agentEnvironment = AgentEnvironment(
             home: ground.home, executables: Dictionary(uniqueKeysWithValues: AgentKind.all.map { ($0, "/usr/bin/true") }))
@@ -86,6 +88,7 @@ struct SandboxPushTests {
     private func run(_ script: String, _ state: AppState, _ ground: SandboxGround, _ session: SessionInfo, socket: String? = nil) async throws -> String {
         try ground.write("#!/bin/sh\n" + script, to: "bin/codex")
         chmod(ground.home + "/bin/codex", 0o755)
+        try ground.write(socket ?? "", to: "socket")
         #expect(await state.prepareSandbox(for: session) == nil)
         var variables = ["PATH": ground.home + "/bin:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"]
         variables["SSH_AUTH_SOCK"] = socket
@@ -133,6 +136,29 @@ struct SandboxPushTests {
             for missing in [nil, "", "/not/there"] {
                 #expect(try await run("echo ran", state, ground, session, socket: missing).contains("ran"))
             }
+        }
+    }
+
+    /// Agents that may not push can write in the shared temporary folder. One
+    /// could put a link there to another program's socket.
+    @Test func aSocketThatAgentsCouldReplaceStaysClosed() async throws {
+        try await withState(allowsPush: true) { state, ground, session in
+            let key = ground.home + "/.ssh/id_test", list = "ssh-add -l 2>&1; echo ran"
+            let target = try Agent(key: key), shared = try Agent(key: key, in: "/tmp/cnpy-"), hidden = try Agent(key: key, in: ground.home + "/.ssh/")
+            let link = "/tmp/cnpy-\(UUID().uuidString.prefix(8))", outside = ground.home + "/agent"
+            for path in [link, outside] { try fm.createSymbolicLink(atPath: path, withDestinationPath: target.socket) }
+            defer { try? fm.removeItem(atPath: link) }
+            for socket in [shared.socket, link] {
+                let output = try await run(list, state, ground, session, socket: socket)
+                #expect(output.contains("ran") && !output.contains("made-up"), "\(output)")
+            }
+            // 1Password's is a link, and newer versions of ssh-agent have theirs in `.ssh`.
+            for socket in [outside, hidden.socket] {
+                let output = try await run(list, state, ground, session, socket: socket)
+                #expect(output.contains("made-up"), "\(output)")
+            }
+            let swap = try await run("mv '\(target.socket)' '\(target.socket)2' && echo swapped; echo ran", state, ground, session)
+            #expect(swap.contains("ran") && !swap.contains("swapped"), "\(swap)")
         }
     }
 
