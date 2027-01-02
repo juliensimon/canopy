@@ -155,12 +155,12 @@ struct SandboxEscapeTests {
         guard let network else { return (ground, nil, variables) }
         let temporary = SandboxRules.temporary()
         let agent = ground.home + "/.agent"
+        let added = [ground.home + "/added"], git = ground.home + "/repo/.git"
         let profile = try ground.save(SandboxProfile(
-            writable: [ground.work, ground.home + "/repo/.git", ground.temporary, agent], added: [ground.home + "/added"], addedRepositories: SandboxRules.repositories(in: [ground.home + "/added"]),
+            writable: [ground.work, git, ground.temporary, agent], added: added, addedRepositories: SandboxRules.repositories(in: added),
             temporary: temporary.writable, temporaryExceptPrefixes: temporary.exceptPrefixes,
             protected: [agent + "/settings.json", agent + "/hooks", agent + "/plugins", ground.work + "/.git"],
-            hidden: [ground.home + "/.ssh"], gitFolder: ground.home + "/repo/.git",
-            ownGitFolder: ground.home + "/repo/.git/worktrees/work",
+            hidden: [ground.home + "/.ssh"], gitFolder: git, ownGitFolder: git + "/worktrees/work",
             reachableSockets: [ground.work, ground.temporary], network: network), without: rule?.line)
         return (ground, profile, variables)
     }

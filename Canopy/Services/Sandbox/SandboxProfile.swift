@@ -88,10 +88,8 @@ struct SandboxProfile: Equatable, Sendable {
         if addedRepositories == nil {
             rules += Self.rule("deny file-write-unlink", added.map { "(require-all (vnode-type DIRECTORY) \(Self.filter("subpath", $0)))" })
         }
-        rules += Self.rule(
-            "allow file-write*",
-            writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
-                + devices + terminals)
+        let own = writable.map { Self.filter("subpath", $0) }, prefixes = writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
+        rules += Self.rule("allow file-write*", own + prefixes + devices + terminals)
         if let git { rules += Self.gitRules(git, own: ownGitFolder.map(place)) }
         for folder in worktrees.map({ Self.escaped(Self.real($0)) }) {
             let pointers = [Self.filter("regex", "^\(folder)/(.*/)?\\.git$")]
@@ -122,18 +120,23 @@ struct SandboxProfile: Equatable, Sendable {
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
         // A rule names a path. Moving a folder around it, and putting another in
         // its place, would get past it.
-        let fixed = Set((protected + hidden + [git].compactMap { $0 } + repositories.filter { !isInFolder($0) }).flatMap(Self.ancestors) + [perProject.map { Self.real($0.folder) }].compactMap { $0 })
-            .filter { folder in (writable + added).contains { folder == $0 || folder.hasPrefix($0 + "/") } }
-        rules += Self.rule("deny file-write-unlink", fixed.union(writable + added).sorted().map { Self.filter("literal", $0) })
+        var closed = protected + hidden + repositories.filter { !isInFolder($0) }
+        if let git { closed.append(git) }
+        var around = Set(closed.flatMap(Self.ancestors))
+        if let perProject { around.insert(Self.real(perProject.folder)) }
+        let open = writable + added
+        let fixed = around.filter { folder in open.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+        rules += Self.rule("deny file-write-unlink", fixed.union(open).sorted().map { Self.filter("literal", $0) })
         // The same for one that is missing, which could be moved in ready-made.
         rules += Self.rule(
             "deny file-write-create",
             fixed.filter { !FileManager.default.fileExists(atPath: $0) }.sorted().map { Self.filter("literal", $0) })
         // The next start opens what these lead to. So none may become a link,
         // nor a folder on the way: a cache that is missing could be made as one.
-        let opened = writable + added + temporary + worktrees.map(Self.real) + (perProject?.own ?? []).map(Self.real)
+        let resolved = worktrees + (perProject?.own ?? [])
+        let opened = open + temporary + resolved.map(Self.real)
         let links = Set(opened + opened.flatMap(Self.ancestors)).sorted().map { Self.filter("literal", $0) }
-            + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
+            + prefixes
         rules += Self.rule("deny file-write-create", links.map { "(require-all (vnode-type SYMLINK) \($0))" })
 
         rules += [

@@ -72,10 +72,11 @@ struct ContainerSandboxE2ETests {
                 name: "t", workingDirectory: inMain ? repo : ground.work, projectId: state.projects[0].id,
                 worktreePath: inMain ? nil : ground.work)
             let git = repo + "/.git"
-            let closed = ["\(git)/config", "\(git)/hooks/post-commit", "\(git)/worktrees/other/commondir", "\(repo)/trees/near/.git"]
-                + (inMain ? [] : ["\(git)/commondir", "\(git)/HEAD", "\(git)/worktrees/work/commondir", "\(git)/worktrees/work/gitdir", "\(ground.work)/.git"])
-                + ["settings.json", "hooks/new", "plugins/new", "commands/new", "agents/new", "skills/new"].map { "/root/.claude/" + $0 }
-                + ["/root/.gitconfig"]
+            var closed = ["\(git)/config", "\(git)/hooks/post-commit", "\(git)/worktrees/other/commondir", "\(repo)/trees/near/.git", "/root/.gitconfig"]
+            if !inMain {
+                closed += ["\(git)/commondir", "\(git)/HEAD", "\(git)/worktrees/work/commondir", "\(git)/worktrees/work/gitdir", "\(ground.work)/.git"]
+            }
+            for name in ["settings.json", "hooks/new", "plugins/new", "commands/new", "agents/new", "skills/new"] { closed.append("/root/.claude/" + name) }
             let moved = [git, "\(git)/hooks", "\(git)/config", "\(git)/worktrees", "\(git)/worktrees/other", "\(repo)/trees", "\(repo)/trees/near", "/root/.claude", "/root/.claude/hooks"]
                 + (inMain ? [] : ["\(git)/worktrees/work", "\(ground.work)/.git"])
             func before() -> [String: String] {

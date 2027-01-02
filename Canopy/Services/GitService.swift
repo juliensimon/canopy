@@ -408,9 +408,10 @@ struct GitService {
         defer { try? FileManager.default.removeItem(atPath: own) }
         let format = try await answer(["rev-parse", "--show-object-format"])
         try start(Self.git, ["init", "-q", "--bare", "--template=", "--object-format=\(format)", own], in: "/")
+        var arguments = settings + ["commit-tree", "-S", tree]
+        for parent in parents { arguments += ["-p", parent] }
         let signed = try start(
-            Self.git, settings + ["commit-tree", "-S", tree] + parents.flatMap { ["-p", $0] } + ["-m", message],
-            in: "/", variables: ["GIT_DIR": own, "GIT_OBJECT_DIRECTORY": objects, "PATH": searchPath])
+            Self.git, arguments + ["-m", message], in: "/", variables: ["GIT_DIR": own, "GIT_OBJECT_DIRECTORY": objects, "PATH": searchPath])
         guard signed.status == 0 else {
             throw GitError.commandFailed("The merge could not be signed, so it was undone. \(signed.stderr)")
         }
@@ -753,10 +754,10 @@ struct GitService {
             guard text.contains(SandboxProfile.subpath(path)) else { throw Self.elsewhere(path) }
         default: break
         }
-        return try start(
-            sandbox, SandboxProfile.arguments(text: text) + ["/usr/bin/env"] + SandboxRules.dropped.flatMap { ["-u", $0] }
-                + [Self.git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] + args,
-            in: directory, variables: variables)
+        var arguments = SandboxProfile.arguments(text: text) + ["/usr/bin/env"]
+        for name in SandboxRules.dropped { arguments += ["-u", name] }
+        arguments += [Self.git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+        return try start(sandbox, arguments + args, in: directory, variables: variables)
     }
 
     /// Resolves the `gh` CLI path, checking common Homebrew and system locations.

@@ -295,7 +295,7 @@ struct RealAgentTests {
     /// let another agent change it. So every name is either protected or looked at.
     private func newFilesAreReported(_ agent: any AgentAdapter, _ environment: AgentEnvironment) {
         let own = agent.ownFiles(in: environment)
-        let apart = Set(own.protected + own.addOnly + own.worktrees + own.credentials + own.servers)
+        let apart = Set([own.protected, own.addOnly, own.worktrees, own.credentials, own.servers].joined())
         for folder in own.state {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
             let new = Set(names + namesInProgram(agent.kind, environment)).filter { name in
