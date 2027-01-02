@@ -5,17 +5,20 @@ macOS app for running parallel coding agents (Claude Code, Codex, Vibe, Pi, Open
 ## Build
 
 - `swift build` — debug build. **Does NOT compile the test target**: a syntactically broken test file builds clean here and only fails under `swift test`.
-- `swift test` — run test suite (937 tests, 71 suites; RealAgentTests and AgentMonkeyTests are skipped). Run this, not just `swift build`, before claiming anything works.
+- `swift test` — run test suite (1,035 tests, 79 suites; RealAgentTests and AgentMonkeyTests are skipped). Run this, not just `swift build`, before claiming anything works.
 - `scripts/bundle.sh` — release build via Xcode; auto-generates BuildInfo.swift; installs to /Applications
 - **Always run `scripts/bundle.sh` after code changes** — it archives via Xcode and installs to /Applications, which `swift build` does not do. It no longer dirties the tree: the committed `BuildInfo.swift` is restored on exit unless `--release` is passed. `--dry-run` stops before the archive.
 
 ## Architecture
 
 ```
-Canopy/App/AppState.swift   — central @MainActor state (~1350 lines), all @Published UI state; +Launch, +Conversations
+Canopy/App/AppState.swift   — central @MainActor state (~1350 lines), all @Published UI state; +Launch, +Sandbox, +Conversations
 Canopy/Models/              — Codable structs: Project, CanopySettings (+ SandboxBackend enum), AgentKind, Usage, PromptLibrary
 Canopy/Services/Agents/     — AgentAdapter (all that differs between agents), five adapters, AgentEnvironment (asks the
                               login shell what is installed and where), Transcripts, TokenCounts
+Canopy/Services/Sandbox/    — SandboxRules (what a session may touch), SandboxProfile (the same as Seatbelt rules),
+                              SandboxFiles (a session's own folder), SandboxProof (tried before the first agent),
+                              KeychainItem and SecretPipe (Claude's token), ContainerMounts (Apple container)
 Canopy/Services/            — GitService, TerminalSession, TerminalSearch, AgentStatus (activity truth source: what
                               agents report through the terminal, OSC 7501), UsageService, StateFile (saved state),
                               NotificationService, SandboxChecker, ContainerImageBuilder, UpdateChecker. Claude only:
@@ -34,8 +37,8 @@ Tests/                      — Swift Testing suites (@Suite/@Test), NOT XCTest
   settings-touching, or the test reads your real `~/.config/canopy/v2/settings.json` and passes
   locally while failing in CI (see `Tests/SettingsIsolationTests.swift`). A guard test bans a bare `AppState()`
 - Integration tests shell out to real `git` CLI — no mocking
-- `CANOPY_REAL_AGENTS=1 swift test --filter RealAgentTests` (or `=vibe,codex`) runs the installed agents against
-  `Tests/FakeModelServer.swift`. Off by default: the normal suite does not run it. Use it after an agent's update
+- `CANOPY_REAL_AGENTS=1 [CANOPY_SANDBOX=1] swift test --filter RealAgentTests` (or `=vibe,codex`) runs the installed
+  agents against `Tests/FakeModelServer.swift`, also in Canopy's sandbox. Off by default: the normal suite does not run it. Use it after an agent's update
 - `CANOPY_MONKEY=40 [CANOPY_SEED=33] [CANOPY_MONKEY_WINDOW=1] swift test --filter AgentMonkeyTests` does things at
   random to tabs with five stand-in agents. Off by default. Use it after changes to tabs, launching or conversations
 - GitHub runs the suite with `--no-parallel` (three cores). To see here what a machine with few cores does:
@@ -44,7 +47,8 @@ Tests/                      — Swift Testing suites (@Suite/@Test), NOT XCTest
 
 ## Key Patterns
 
-- Git: shells out to `git` CLI (no Swift git library)
+- Git: shells out to `git` CLI (no Swift git library), always through `GitService`, which puts it in a sandbox:
+  an agent can write the settings and hooks that git obeys
 - Notifications: `UNUserNotificationCenter` — app is notarized; app icon shows automatically
 - Persistence: JSON files at `~/.config/canopy/v2/{projects,settings,sessions,prompts}.json`; 1.x files one folder up are never written
 - Usage: `UsageService` reads every agent's own files. Used = new input + cache writes + output; cache re-reads are apart
@@ -74,8 +78,11 @@ Tests/                      — Swift Testing suites (@Suite/@Test), NOT XCTest
 - SwiftTerm stderr redirected to /dev/null in CanopyApp.swift (suppress noise)
 - SwiftTerm table rendering misaligns with cursor movements — known issue, deprioritized
 - Sandbox disabled in entitlements (required for CLI access)
-- Four sandbox backends: off, claudeNative (Seatbelt, Bash only), dockerSbx (legacy, no resume),
-  appleContainer; only Claude runs in one. Anything user-facing about them belongs in `SandboxBackendUI`
+- Five sandbox choices: off, canopy (Seatbelt around the whole agent, all five agents), and for Claude only
+  claudeNative (Seatbelt, Bash only), dockerSbx (legacy, no resume), appleContainer. Anything user-facing about
+  them belongs in `SandboxBackendUI`
+- In a sandbox profile the last matching rule wins, and a rule names a path, not a file: also deny moving the
+  folders around it. What a sandbox blocked: `log show --last 2m --predicate 'sender == "Sandbox"'`
 - `VERSION` file is the single source of truth for version numbers
 - `project.yml` is the XcodeGen config; run `xcodegen generate` to regenerate .xcodeproj
 - `.claude/` is git-ignored (local Claude Code state not tracked)

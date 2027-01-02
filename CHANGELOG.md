@@ -16,8 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenCode. Settings has an Agents tab for the default and for each agent's
   flags; a project or a session can use another, and the arrow next to Open
   opens an existing worktree with the one you pick. An agent that is not
-  installed is shown with the command that installs it. For now only Claude Code
-  runs in a sandbox, and Canopy says so instead of starting another without one.
+  installed is shown with the command that installs it.
+- **Canopy sandbox, for every agent**: the whole agent runs in a macOS sandbox,
+  with nothing to install. It can change its folder, the repository's commits
+  and branches, and its own files. It can't read your keys, sign-ins, browser
+  data or Keychain, change git hooks and git settings, or control other apps. It
+  is on for Codex, Vibe, Pi and OpenCode. Claude keeps the sandbox setting you
+  had, and asks once for a token if you choose this one. In Settings or for a
+  project you can add folders, hide more files, and allow pushing. Help and the
+  guide list what an agent can still do.
 - **Usage**, in place of Activity: the tokens of Claude Code, Codex, Vibe, Pi
   and OpenCode, by agent and by model, for the last 7 days, the last 12 weeks or
   all time. Counts are kept when an agent deletes an old conversation.
@@ -43,6 +50,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session has one notification at a time. A new one replaces the last.
 - SwiftTerm is now 1.21.0. With it, dragging after a triple-click no longer
   extends the selection by whole lines.
+
+- **An Apple container gets less of your Mac.** It had all of `~/.claude`,
+  `~/.claude.json` and the repository's `.git` folder, and could change them.
+  Now it can change Claude's conversations and what a commit needs, and only
+  read your Claude settings, plugins and hooks and the repository's git settings
+  and hooks. Claude in a container has a sign-in and a `.claude.json` of its
+  own. Deleting a branch doesn't work in a container with a worktree.
+- Hooks of a repository don't run when Canopy itself uses git, for example for a
+  new worktree. Use a setup command instead.
+- With Claude sandbox (Bash only), Claude stops if it can't set up its sandbox,
+  instead of going on without one. A session whose Claude flags have a
+  `--settings` of their own doesn't start with it, because only one counts.
 
 ### Fixed
 - **Closing a tab ends what runs in it.** The shell ignored the signal it was
@@ -78,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   printed more than 500 KB, or a byte that is not text.
 
 ### Security
+- Git that Canopy starts runs in a sandbox. An agent can write settings and
+  hooks that git obeys, and they ran on your Mac.
 - Links in the terminal open only if they are web or mail links. A link to a
   file shows it in Finder instead of opening it, and other links do nothing.
 - Control characters are removed from what you paste, except tabs and line

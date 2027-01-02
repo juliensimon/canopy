@@ -68,7 +68,8 @@ private final class Monkey {
     private var splits: [TerminalSession] = []
     /// Conversations a tab went to after the one it had.
     private var moves: [(tab: UUID, agent: AgentKind, id: String, how: String)] = []
-    /// Canopy stops asking Claude for ten minutes when it was not there three times.
+    /// Tabs where an agent's name was typed. That one is in no sandbox.
+    private var typed: Set<UUID> = []
 
     private static let unknownAgent = AgentKind(rawValue: "agent-from-the-future")
     private static let names = [
@@ -84,7 +85,7 @@ private final class Monkey {
         self.root = root
         self.folders = folders
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
-        for folder in ["bin", "registry", "live", "home"].map({ root + "/" + $0 }) + folders {
+        for folder in ["bin", "registry", "live", "home", "config", "added"].map({ root + "/" + $0 }) + folders {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
         var environment = AgentEnvironment(home: root + "/home")
@@ -97,7 +98,10 @@ private final class Monkey {
         environment.variables = ["MONKEY_ROOT": root, "MONKEY_FIXTURES": fixtures.appendingPathComponent("agents").path]
         everything = environment
         // `/etc/zprofile` puts the user's own programs first.
-        try "export PATH='\(root)/bin:/usr/bin:/bin'\n".write(toFile: root + "/home/.zprofile", atomically: true, encoding: .utf8)
+        try "export PATH='\(root)/bin:/usr/bin:/bin' SSH_AUTH_SOCK=\n".write(toFile: root + "/home/.zprofile", atomically: true, encoding: .utf8)
+        try "x".write(toFile: root + "/config/marker", atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho made-up\n".write(toFile: root + "/bin/gh", atomically: true, encoding: .utf8)
+        chmod(root + "/bin/gh", 0o755)
         _ = try AgentSample(.opencode, in: root + "/home")
         for folder in folders.suffix(2) {
             Self.shell("cd \"$1\" && git init -q -b main && git config user.email a@b && git config user.name t && echo hi > f && git add f && git commit -qm init && git branch dev", folder)
@@ -128,6 +132,7 @@ private final class Monkey {
     private func prepare() {
         state.askLoginShell = { [everything] in everything }
         state.agentEnvironment = everything
+        state.claudeToken = MemoryStore("made-up-token")
         state.settings.checkForUpdatesOnLaunch = false
         state.postSessionNotification = { [weak self] _, _, _, _ in self?.notes["notifications", default: 0] += 1 }
         // Before anything is drawn, so that no shell starts with the user's own
@@ -178,7 +183,13 @@ private final class Monkey {
         quits += 1
         closeSheet()
         state.saveSessionsBeforeTermination()
-        let before = state.sessions
+        // A guess is not saved. The next start looks for the newest again, and
+        // that can be another by then.
+        let before = state.sessions.map { session in
+            var session = session
+            if state.guessedConversations.contains(session.id) { session.agentSessionId = nil }
+            return session
+        }
         window?.contentView = nil
         watches = []
         state.stopAllSessions()
@@ -201,7 +212,10 @@ private final class Monkey {
         action = isFileDamaged ? "opening a damaged file" : "opening"
         let after = state.sessions.filter { session in before.contains { $0.id == session.id } }
         if after.map(\.id) != before.map(\.id) { broken("the tabs or their order changed") }
-        for (old, new) in zip(before, after) where !isSame(old, new) { broken("a tab came back different") }
+        for (old, new) in zip(before, after) where !isSame(old, new) {
+            broken("a tab came back different")
+            for session in [old, new] { print("MONKEY DETAIL \(String(decoding: (try? JSONEncoder().encode(session)) ?? Data(), as: UTF8.self))") }
+        }
         if isFileDamaged, state.stateProblem == nil { broken("damage was not mentioned") }
     }
 
@@ -243,7 +257,7 @@ private final class Monkey {
             state.openWorktreeSession(
                 project: project, worktreePath: pick(folders), branch: pick([nil, "dev", "$(touch PWNED)"]),
                 agent: pick(agents), agentFlags: pick([nil, "", "--flag 'a b'"]),
-                sandboxBackend: pick([nil, .off, .claudeNative]))
+                sandboxBackend: pick([nil, .off, .claudeNative, .canopy]))
         case "add worktree":
             guard let project, state.sessions.count < 16, working < 2 else { break }
             branches += 1
@@ -285,7 +299,9 @@ private final class Monkey {
         case "answer": terminal?.send(text: "\r"); terminal?.noteReturnPressed()
         case "new conversation": terminal?.sendCommand(pick(["/new", "/clear"]))
         case "leave agent": if chance(2) { terminal?.sendCommand("/quit") }
-        case "other agent": terminal?.sendCommand(pick(AgentKind.all).rawValue)
+        case "other agent":
+            if let listener { typed.insert(listener.id) }
+            terminal?.sendCommand(pick(AgentKind.all).rawValue)
         case "crash agent": if chance(3) { terminal?.sendCommand("crash") }
         case "pause agent": if chance(3) { terminal?.sendCommand("pause") }
         case "keys": terminal?.send(text: pick(["\r", "\u{3}", "\u{1a}", "fg\r", "\u{1b}", "é", "\u{4}"]))
@@ -299,7 +315,9 @@ private final class Monkey {
             var new = state.settings
             new.defaultAgent = pick(AgentKind.all + [Self.unknownAgent])
             new.agentFlags[pick(AgentKind.all).rawValue] = pick([nil, "", "--model x", "--flag 'a b'", "--x", "--y", chance(4) ? "bad\nline" : "--z"])
-            new.sandboxBackend = pick([.off, .off, .claudeNative])
+            new.sandboxBackend = pick([.off, .off, .claudeNative, .canopy, .canopy])
+            new.otherAgentsSandbox = SandboxChoice(pick([.off, .canopy, .canopy]))
+            (new.sandboxWritable, new.sandboxHidden) = additions()
             new.confirmBeforeClosing.toggle()
             new.autoStartClaude = !chance(12)
             new.disableAltScreen.toggle()
@@ -308,7 +326,10 @@ private final class Monkey {
             guard var project else { break }
             project.agent = pick(agents)
             project.agentFlags[pick(AgentKind.all).rawValue] = pick([nil, "", "--project"])
-            project.sandboxBackend = pick([nil, .off, .claudeNative])
+            project.sandboxBackend = pick([nil, .off, .claudeNative, .canopy])
+            project.otherAgentsSandbox = pick([nil, .off, .canopy] as [SandboxBackend?]).map { SandboxChoice($0) }
+            (project.sandboxWritable, project.sandboxHidden) = additions()
+            project.sandboxAllowsPush = chance(3)
             state.updateProject(project)
         case "remove project":
             guard let project, chance(8) else { break }
@@ -342,6 +363,12 @@ private final class Monkey {
             }
         default: actInWindow(session, project)
         }
+    }
+
+    /// Folders to add to the sandbox, a few of which Canopy has to refuse.
+    private func additions() -> (writable: [String], hidden: [String]) {
+        (pick([[], [], [root + "/added"], [root + "/nowhere"], chance(4) ? [root + "/home/.claude"] : []]),
+         pick([[], [], [root + "/added/secret"], chance(4) ? [root + "/home/.codex"] : []]))
     }
 
     // MARK: - What must always be true
@@ -404,6 +431,18 @@ private final class Monkey {
         }
     }
 
+    /// Each agent says whether it can read Canopy's folder. Canopy must show
+    /// the same.
+    private func compareSandboxes() {
+        let found = Dictionary(truth().filter { ["free", "confined"].contains($0.event) }.map { ($0.pid, $0.event) }) { $1 }
+        for session in state.sessions where !typed.contains(session.id) {
+            guard case .program(let group) = state.terminalSessions[session.id]?.foreground(), let event = found[group] else { continue }
+            let sandbox = state.currentSandbox(for: session)
+            notes["agents \(event)", default: 0] += 1
+            if (event == "confined") != (sandbox == .canopy) { broken("\(session.agent.rawValue) is \(event), and its tab says \(sandbox.rawValue)") }
+        }
+    }
+
     /// Lets everything come to rest, then compares each tab with what its agent
     /// says it is on.
     private func compareWithAgents(_ clock: Heartbeat) async throws {
@@ -454,7 +493,7 @@ private final class Monkey {
     /// What can only be told from the whole log.
     private func checkLog() {
         let log = truth()
-        for entry in log where entry.event.hasPrefix("shared") || entry.event == "collision" || entry.event == "missing" {
+        for entry in log where entry.event.hasPrefix("shared") || ["collision", "missing", "no token", "not saved"].contains(entry.event) {
             problems["\(entry.app): \(entry.event.prefix(6)) conversation", default: 0] += 1
         }
         for move in moves {
@@ -483,6 +522,7 @@ private final class Monkey {
             try await Task.sleep(for: .milliseconds(Int.random(in: chance(8) ? 100...300 : 1...25, using: &numbers)))
             clock.beat("after \(action)")
             check()
+            if steps.isMultiple(of: 25) { compareSandboxes() }
             if Date() > nextQuit {
                 try await compareWithAgents(clock)
                 try await quitAndOpen()
