@@ -60,9 +60,11 @@ struct PiAdapter: AgentAdapter {
             state: [folder],
             protected: [
                 "settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin",
-                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "trust.json",
+                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "trust.json", "mcp.json", "tools", "keybindings.json",
+                // A model in there comes with the address that gets the key.
+                "models-store.json",
             ].map(folder.appendingPath) + unlessRenewed(signIn),
-            data: ["sessions"], credentials: [signIn], neededFile: (signIn, "{}"))
+            data: ["sessions"], credentials: [signIn] + ["mcp-auth.json", "oauth.json"].map(folder.appendingPath), neededFile: (signIn, "{}"))
     }
 
     /// It asks whether to trust a new folder and saves the answer where the

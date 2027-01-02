@@ -79,13 +79,15 @@ extension SandboxRules {
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
+        let servers = Agents.all.flatMap { $0.ownFiles(in: environment).servers }
         var profile = SandboxProfile(
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
                 + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") },
-            hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
+            addOnly: own.addOnly,
+            hidden: secrets(home: environment.home) + [configDir] + others + servers + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
             reachableSockets: [folder, files.temporary])
@@ -139,7 +141,7 @@ extension SandboxRules {
             return "“\(path)” is your home folder or above it, and agents could change everything there."
         }
         let own = Agents.all.map { $0.ownFiles(in: environment) }
-        let closed = secrets(home: environment.home) + [configDir] + own.flatMap { $0.protected + $0.credentials } + environment.executables.values
+        let closed = secrets(home: environment.home) + [configDir] + own.flatMap { $0.protected + $0.addOnly + $0.credentials + $0.servers } + environment.executables.values
         guard let found = closed.flatMap(SandboxProfile.places).first(where: { isInside($0, folder) || isInside(folder, $0) }) else { return nil }
         return isInside(folder, found) ? "“\(path)” is a place that the sandbox protects."
             : "“\(path)” holds “\(found)”, which the sandbox protects."

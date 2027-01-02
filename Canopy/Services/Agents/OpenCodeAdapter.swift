@@ -42,7 +42,9 @@ struct OpenCodeAdapter: AgentAdapter {
             // The last two hold repositories, and git runs what their settings
             // say. Without its snapshots it cannot undo changes to files.
             protected: [settings] + ["bin", "repos", "snapshot"].map(data.appendingPath) + unlessRenewed(signIn),
-            credentials: [signIn], needed: [settings] + ["repos", "snapshot"].map(data.appendingPath))
+            credentials: [signIn, data.appendingPath("mcp-auth.json")],
+            servers: [settings, folder("XDG_STATE_HOME", ".local/state")].map { $0.appendingPath("service.json") },
+            needed: [settings] + ["repos", "snapshot"].map(data.appendingPath))
     }
 
     /// It runs what it downloads, so sessions in the sandbox have a folder of

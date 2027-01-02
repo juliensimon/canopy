@@ -48,7 +48,8 @@ protocol AgentAdapter: Sendable {
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
 
-    /// Its own files, for the sandbox.
+    /// Its own files, for the sandbox. Take the names from what its program
+    /// reads, not from what it writes while you watch.
     func ownFiles(in environment: AgentEnvironment) -> AgentFiles
     /// What it needs to run inside Canopy's sandbox.
     /// - Parameter folders: those it works in, which it need not ask about.
@@ -62,11 +63,17 @@ struct AgentFiles: Sendable {
     /// In there, programs, what makes it run programs, and what changes what it
     /// may do. Another session, perhaps without a sandbox, would obey it.
     var protected: [String]
+    /// Folders where it puts copies of programs by the hash of what is in them,
+    /// and later runs those that are there. New ones have to come.
+    var addOnly: [String] = []
     /// Names in there of what never holds a program, whatever the settings say.
     var data: Set<String> = []
     /// Its sign-in, which the other agents must not read.
     var credentials: [String]
-    /// Folders among `protected` that it will not start without, and a file
+    /// Addresses and passwords of its servers. One outside the sandbox does what
+    /// anyone who has them asks for, so no agent inside may read them.
+    var servers: [String] = []
+    /// Folders among those two that it will not start without, and a file
     /// with what it would write in there itself.
     var needed: [String] = []
     var neededFile: (path: String, text: String)?

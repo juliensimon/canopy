@@ -64,7 +64,13 @@ struct RealAgentTests {
         case .vibe:
             return Setup(
                 flags: "--trust", restart: "/clear", variables: ["VIBE_HOME": home + "/vibe"],
-                files: ["vibe/config.toml": """
+                files: [
+                    // With a plugin of the person's. Vibe copies what it runs.
+                    "vibe/plugins/hello/plugin.json": #"""
+                        {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "hello", "version": "1.0.0", "description": "Says hello"}
+                        """#,
+                    "vibe/plugins/hello/skills/hello/SKILL.md": "---\nname: hello\ndescription: Says hello\n---\nSay hello.\n",
+                    "vibe/config.toml": """
                 active_model = "fake"
                 enable_update_checks = false
                 enable_telemetry = false
@@ -264,6 +270,58 @@ struct RealAgentTests {
         #expect(asked.contains("third question\ngamma in ") || asked.contains("third question\\ngamma in "), "\(asked.suffix(400))")
         #expect(tab.conversation == beta)
         try await close(second, tab)
+        newFilesAreReported(agent, environment)
+    }
+
+    /// What else the agents have in their own folders, each looked at: nothing in
+    /// there is run, or changes what an agent may do. Databases without version.
+    private static let known: [AgentKind: Set<String>] = [
+        .claude: [".claude.json", "history.jsonl", "rm-guard"],
+        .codex: [
+            "logs.sqlite", "thread_history.sqlite", "memories.sqlite", "queue.sqlite", "turn_metadata.sqlite", "state.sqlite",
+            "goals.sqlite", "history.jsonl", "session_index.jsonl", "session_index.jsonl.lock", "slash_command_usage.json",
+            "slash_command_usage.lock", "installation_id", ".sandbox_migration", "thread-writer-locks", "tui-thread-reference-capabilities",
+        ],
+        .vibe: [
+            "cache.toml", ".cache.toml.lock", "local_projects.toml", ".local_projects.toml.lock", ".trusted_folders.toml.lock",
+            "pending-callbacks", "vibehistory", "projects.toml", "scratch", "worktrees", "locks", "subscriptions", "crash-reports", "cache",
+            "whoami_cache.json", "auth_mechanism.json", "api_key_scope.json",
+        ],
+        .pi: ["crashes.json", "mcp.log", "tmp"],
+        .opencode: ["opencode.db", "opencode.db-shm", "opencode.db-wal", "shell", "log", "locks", "pty", "prompt-history.jsonl", "latest", "opencode"],
+    ]
+
+    /// An agent's update can bring a new kind of settings, and the sandbox would
+    /// let another agent change it. So every name is either protected or looked at.
+    private func newFilesAreReported(_ agent: any AgentAdapter, _ environment: AgentEnvironment) {
+        let own = agent.ownFiles(in: environment)
+        let apart = Set(own.protected + own.addOnly + own.credentials + own.servers)
+        for folder in own.state {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            let new = Set(names + namesInProgram(agent.kind, environment)).filter { name in
+                let name = name.replacing(/_\d+\.sqlite(-shm|-wal)?$/, with: ".sqlite")
+                let path = folder + "/" + name
+                return !own.data.contains(name) && !Self.known[agent.kind, default: []].contains(name)
+                    && !apart.contains { $0 == path || $0.hasPrefix(path + "/") }
+            }
+            #expect(new.isEmpty, "\(agent.displayName) has something new in \(folder). Could it make an agent run a program? Then protect it in ownFiles(in:), otherwise add it to `known`.")
+        }
+    }
+
+    /// The names that Pi and Vibe have in their source, also those that a short
+    /// life does not need. The other agents are compiled.
+    private func namesInProgram(_ kind: AgentKind, _ environment: AgentEnvironment) -> [String] {
+        let patterns: [AgentKind: (folder: String, ending: String, name: Regex<(Substring, Substring)>)] = [
+            .pi: ("../libexec/lib/node_modules/@earendil-works/pi-coding-agent/dist", "js", /getAgentDir\(\), ?"([^"\/]+)"/),
+            .vibe: ("../lib", "py", /VIBE_HOME\.path \/ "([^"\/]+)"/),
+        ]
+        guard let (folder, ending, name) = patterns[kind], let program = environment.executables[kind] else { return [] }
+        let source = URL(fileURLWithPath: program).resolvingSymlinksInPath().deletingLastPathComponent().appending(path: folder).standardizedFileURL
+        let files = FileManager.default.enumerator(at: source, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let found = files.filter { $0.pathExtension == ending && !$0.path.contains("/dist-info/") && (kind != .vibe || $0.path.contains("/vibe/")) }
+            .flatMap { file in ((try? String(contentsOf: file, encoding: .utf8)) ?? "").matches(of: name).map { String($0.1) } }
+        #expect(found.count > 9, "The source of \(kind) is not where it was: \(source.path)")
+        return found
     }
 
     /// Quits, and waits until nothing that ran in the tab is left. An agent's

@@ -69,12 +69,14 @@ struct CodexAdapter: AgentAdapter {
             state: [folder],
             protected: [
                 "config.toml", "managed_config.toml", ".env", "hooks.json", "hooks", "prompts", "skills", "plugins", ".tmp",
-                "rules", "agents", "AGENTS.md", "AGENTS.override.md",
+                "rules", "agents", "AGENTS.md", "AGENTS.override.md", "environments.toml", "themes", "automations",
+                // Comes with the instructions for each model.
+                "models_cache.json",
                 // Codex itself, and what every open session finds its programs with.
-                "packages", "app-server-daemon", "shell_snapshots", "tmp",
+                "packages", "app-server-daemon", "app-server-control", "shell_snapshots", "tmp",
             ].map(folder.appendingPath),
             data: ["sessions", "archived_sessions", "log"],
-            credentials: [folder.appendingPath("auth.json")])
+            credentials: ["auth.json", ".credentials.json"].map(folder.appendingPath))
     }
 
     /// Its own sandbox cannot start inside another, and then every command

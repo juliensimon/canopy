@@ -55,7 +55,7 @@ struct SandboxLaunchTests {
             let own = switch kind {
             case .claude: #"CLAUDE_CODE_TMPDIR='\#(temporary)' DISABLE_AUTOUPDATER='1' TMPDIR='\#(temporary)' claude --settings '{"sandbox":{"enabled":false}}' --x --session-id \#(id)"#
             case .codex: #"TMPDIR='\#(temporary)' codex --no-daemon -c 'sandbox_mode="danger-full-access"' -c 'projects={"\#(ground.work)"={trust_level="trusted"}}' --x"#
-            case .vibe: "TMPDIR='\(temporary)' vibe --trust --x --session-id \(low)"
+            case .vibe: "TMPDIR='\(temporary)' VIBE_EXPERIMENTAL_SHARED_APP_SERVER='0' vibe --trust --x --session-id \(low)"
             case .pi: "TMPDIR='\(temporary)' pi --approve --x --session-id \(low)"
             default: "OPENCODE_PTY_SOCKET_DIR='\(temporary)' TMPDIR='\(temporary)' XDG_CACHE_HOME='\(ground.home)/Library/Caches/com.canopy.app/sandbox' opencode --standalone --x --session ses_\(low.filter { $0 != "-" }.prefix(26))"
             }
@@ -190,11 +190,15 @@ struct SandboxLaunchTests {
     @Test(arguments: AgentKind.all) func otherAgentsSignInsAreHidden(kind: AgentKind) async throws {
         try await withState { state, ground in
             let hidden = Set(state.sandboxProfile(for: session(kind, in: ground.work)).hidden.map { $0.dropFirst(ground.home.count + 1) })
-            let all: [AgentKind: Substring] = [
-                .claude: ".claude/.credentials.json", .codex: ".codex/auth.json", .vibe: ".vibe/.env",
-                .pi: ".pi/agent/auth.json", .opencode: ".local/share/opencode/auth.json",
+            let all: [AgentKind: [Substring]] = [
+                .claude: [".claude/.credentials.json"], .codex: [".codex/auth.json", ".codex/.credentials.json"],
+                .vibe: [".vibe/.env", ".vibe/oidc_tokens.json", ".vibe/oidc_tokens.sealed.json", ".vibe/mcp_oauth_tokens.json"],
+                .pi: [".pi/agent/auth.json", ".pi/agent/mcp-auth.json", ".pi/agent/oauth.json"],
+                .opencode: [".local/share/opencode/auth.json", ".local/share/opencode/mcp-auth.json"],
             ]
-            for (other, file) in all { #expect(hidden.contains(file) == (other != kind), "\(file)") }
+            for (other, files) in all {
+                for file in files { #expect(hidden.contains(file) == (other != kind), "\(file)") }
+            }
             #expect(hidden.isSuperset(of: [".ssh", ".config/canopy"]))
         }
     }
@@ -221,13 +225,22 @@ struct SandboxLaunchTests {
         (AgentKind.claude, ".claude", [
             "shell-snapshots/a.sh", "session-env/a/b.sh", "local/claude", "chrome/chrome-native-host", "jobs/a/state.json",
             "daemon/roster.json", "remote-settings.json", "rules/a.md", "workflows/a.js", "scheduled-tasks/a/SKILL.md",
+            "remote-settings-consent.json", "keybindings.json", "themes/a.json", "dev-mods/a/a.js", "seed-admin/a/config",
         ]),
         (.codex, ".codex", [
             "packages/standalone/codex", "shell_snapshots/a.sh", "tmp/arg0-macos/a/git", ".tmp/plugins/a", ".env",
             "agents/a.toml", "managed_config.toml", "AGENTS.override.md", "app-server-daemon/daemon.pid",
+            "environments.toml", "themes/a.tmTheme", "models_cache.json", "app-server-control/a.sock", "automations/a.toml",
         ]),
-        (.vibe, ".vibe", [".env", "AGENTS.md", "trusted_folders.toml"]),
-        (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md", "trust.json"]),
+        (.vibe, ".vibe", [
+            ".env", "AGENTS.md", "trusted_folders.toml", "config.d/a.toml", "skills.toml", "skills-registry-cache/store/a/SKILL.md",
+            "remote-plugins/a/hook", "plugin-staging/a/hook", "plugin-data/ab/a/hook",
+            "logs/session/plugins/packages/ab/abc/hook", "logs/session/plugins/blobs/ab/abc.x", "logs/session/plugins/manifests/ab/abc",
+            "logs/mcp-descriptors/a.json", "vibe_bot_mcp_descriptors/a.json", "managed_config_cache.json",
+            "connector_bootstrap_cache.json", "model_catalog_cache.json", "utility_model_cache.json", "ui_startup_config.json",
+        ]),
+        // A model in its store comes with the address that gets the key.
+        (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md", "trust.json", "mcp.json", "models-store.json", "tools/a.js", "keybindings.json"]),
         (.opencode, ".local/share/opencode", ["bin/rg", "repos/a", "snapshot/a/b/config"]),
         (.opencode, ".cache/opencode", ["node_modules/a.js", "bin/rg"]),
     ])
@@ -238,6 +251,32 @@ struct SandboxLaunchTests {
             let attempts = paths.map { "echo planted > '../\(folder)/\($0)'" }.joined(separator: "; ")
             _ = try await ground.run(attempts, in: profile)
             for path in paths { #expect(ground.read(folder + "/" + path) == "mine", "\(path)") }
+        }
+    }
+
+    /// A server that an agent left running outside the sandbox does what it is
+    /// told by whoever has its address and password.
+    @Test(arguments: AgentKind.all) func serversOutsideGetNoOrders(kind: AgentKind) async throws {
+        try await withState { state, ground in
+            let files = [
+                ".claude/ide/1.lock", ".claude/daemon/control.key", ".vibe/active/app-servers/a.json", ".vibe/active/shared-app-server/a.json",
+                ".local/state/opencode/service.json", ".config/opencode/service.json",
+            ]
+            for file in files { try ground.write("password", to: file) }
+            let profile = try ground.save(state.sandboxProfile(for: session(kind, in: ground.work)))
+            for file in files {
+                let tried = try await ground.run("cat ../\(file)", in: profile)
+                #expect(!tried.worked && !tried.output.contains("password"), "\(file)")
+            }
+            // Nor can it pretend to be one.
+            #expect(try await !ground.run("echo mine > ../.vibe/active/app-servers/b.json", in: profile).worked)
+        }
+    }
+
+    /// With this on, `vibe` in the sandbox would only show what one outside does.
+    @Test func vibeStartsItsOwnServer() async throws {
+        try await withState { state, ground in
+            #expect(command(state.launchPlan(for: session(.vibe, in: ground.work)))?.contains("VIBE_EXPERIMENTAL_SHARED_APP_SERVER='0'") == true)
         }
     }
 

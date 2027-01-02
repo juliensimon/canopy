@@ -6,6 +6,41 @@ import Testing
 @Suite("Sandbox profile")
 struct SandboxProfileTests {
     /// In SBPL a quote in a folder name could end the string and add a rule.
+    /// Copies of programs that go by the hash of what is in them: new ones have to
+    /// come, and a session outside runs those that are there.
+    @Test func anAddOnlyFolderKeepsWhatIsThere() async throws {
+        let ground = try SandboxGround()
+        for file in ["ab/old/hook", "ab/file", "cd/other/hook"] { try ground.write("mine", to: "state/store/" + file) }
+        let file = try ground.save(SandboxProfile(writable: [ground.home + "/state"], addOnly: [ground.home + "/state/store"]))
+        let added = try await ground.run("""
+            mkdir -p ../state/tmp/new ../state/store/ef && echo a > ../state/tmp/new/hook && mv ../state/tmp/new ../state/store/ef/new \
+            && echo a > ../state/tmp/f && mv ../state/tmp/f ../state/store/ab/f && chmod -R a-w ../state/store/ef/new ../state/store/ab/f
+            """, in: file)
+        #expect(added.worked, "\(added.output)")
+        #expect(ground.read("state/store/ef/new/hook") == "a\n")
+
+        let swap = { (a: String, b: String) in
+            "/usr/bin/python3 -c 'import ctypes,sys; sys.exit(-ctypes.CDLL(None).renamex_np(b\"\(a)\", b\"\(b)\", 2))'"
+        }
+        // The swap itself works where it may.
+        let swapped = try await ground.run("cd ../state && mkdir -p tmp/1 tmp/2 && echo a > tmp/1/a && \(swap("tmp/1", "tmp/2")) && cat tmp/2/a", in: file)
+        #expect(swapped.worked, "\(swapped.output)")
+        for attempt in [
+            "chmod u+w ../state/store/ab/old/hook ../state/store/ab/old && echo b > ../state/store/ab/old/hook", "rm -rf ../state/store/ab/old",
+            "echo b > ../state/store/ab/old/new", "mkdir ../state/store/ab/old/new", "mkdir ../state/tmp/x && mv ../state/tmp/x ../state/store/ab/old/x",
+            "echo b > ../state/tmp/y && mv -f ../state/tmp/y ../state/store/ab/file", "mv ../state/store/ab ../state/store/zz",
+            "mv ../state/store/ab/old ../state/tmp/old", "mv ../state/store ../state/s2", "echo b > ../state/store/ab/file",
+            "ln ../state/store/ab/file ../state/tmp/l && echo b > ../state/tmp/l", "ln -sf ../../tmp ../state/store/ab/file",
+            "mkdir -p ../state/tmp/w && echo b > ../state/tmp/w/hook && " + swap("../state/tmp/w", "../state/store/ab/old"),
+            "mkdir -p ../state/tmp/v/old && echo b > ../state/tmp/v/old/hook && " + swap("../state/tmp/v", "../state/store/ab"),
+        ] {
+            _ = try await ground.run(attempt, in: file)
+            #expect(ground.read("state/store/ab/old/hook") == "mine" && ground.read("state/store/ab/file") == "mine", "\(attempt)")
+            let inside = try FileManager.default.contentsOfDirectory(atPath: ground.home + "/state/store/ab/old")
+            #expect(inside == ["hook"], "\(attempt)")
+        }
+    }
+
     @Test(arguments: [#"a"b\c (d)"#, #"x") (allow file-write*) ;"#, "é ü 日本", "tab\there", "$(touch y) 'q'"])
     func oddFolderNamesStayInsideTheirQuotes(name: String) async throws {
         let ground = try SandboxGround()

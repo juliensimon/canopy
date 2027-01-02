@@ -34,13 +34,17 @@ struct ClaudeAdapter: AgentAdapter {
             protected: [
                 "settings.json", "settings.local.json", "hooks", "plugins", "commands", "agents", "skills",
                 "output-styles", "CLAUDE.md", "rules", "workflows", "scheduled-tasks", "remote-settings.json",
+                "remote-settings-consent.json", "keybindings.json", "themes", "dev-mods",
                 // Every open session loads its shell from these.
                 "shell-snapshots", "session-env",
                 // Claude itself, what Chrome starts, and what its helper outside does next.
                 "local", "chrome", "jobs", "daemon",
+                // Repositories, and git runs what their settings say.
+                "seed-admin",
             ].map(folder.appendingPath),
             data: ["projects", "sessions", "todos", "tasks", "plans", "file-history", "paste-cache", "debug", "backups", "teams"],
-            credentials: [folder.appendingPath(".credentials.json")])
+            credentials: [folder.appendingPath(".credentials.json")],
+            servers: ["ide", "daemon/control.key"].map(folder.appendingPath))
     }
 
     /// A sandbox cannot start another, so Claude's own has to be off, also when

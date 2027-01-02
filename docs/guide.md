@@ -102,7 +102,7 @@ The agent and every command it starts run under `sandbox-exec`, with a list of r
 |---|---|
 | **It can change** | its folder, the repository's commits and branches, its own files, the caches of package managers, temporary files |
 | **It can read** | everything else on your Mac, except what is in the next row |
-| **It can't read** | SSH keys, cloud sign-ins, `gh` and git sign-ins, `.netrc`, `.npmrc`, browser data, mail and messages, shell history, the Keychain, other agents' sign-ins, and Canopy's own files |
+| **It can't read** | SSH keys, cloud sign-ins, `gh` and git sign-ins, `.netrc`, `.npmrc`, browser data, mail and messages, shell history, the Keychain, other agents' sign-ins, the addresses and passwords of servers that agents left running, and Canopy's own files |
 | **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, and the `.git` file of any worktree |
 | **It can't do** | open or control other apps, see the clipboard, signal or inspect other programs, type into another tab, talk to Docker, tmux or your SSH agent, leave a job behind for macOS to start |
 
@@ -122,6 +122,7 @@ In **Settings → Agents**, or for one project, you can add folders that agents 
 - Make other repositories inside its folder. Git obeys their settings when you use it there, or in the folder around them
 - Change project files that run commands, such as a `Makefile`, `.githooks` or `.mcp.json`. Look at the diff before you run them
 - Change its own files. A tool server added to `~/.claude.json` also starts in a Claude without a sandbox. The same goes for the sign-in file of Pi and OpenCode, if it is a sign-in that has to be renewed
+- Leave behind a copy of a Vibe plugin that you don't have yet, if it knows exactly what will be in it. Vibe doesn't look into copies that are there
 
 **What doesn't work in it:**
 
@@ -133,6 +134,8 @@ In **Settings → Agents**, or for one project, you can add folders that agents 
 - `ps`, `sudo`, disk images, Shortcuts, and pasting images with `Ctrl+V`
 - Claude's background jobs, and a Claude that signs in with AWS keys
 - Undoing file changes in OpenCode
+- Connecting Claude to your editor with `/ide`
+- Vibe plugins that save data of their own, after the first time
 - An agent that is only an alias or a function in your shell
 
 Apple calls `sandbox-exec` deprecated, but still ships it, and Claude Code and Codex use it too.

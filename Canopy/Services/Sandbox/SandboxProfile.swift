@@ -23,6 +23,9 @@ struct SandboxProfile: Equatable, Sendable {
     var temporaryExceptPrefixes: [String] = []
     /// Never changed, also when inside something writable or not there yet.
     var protected: [String] = []
+    /// Folders like `protected`, in which something new may still be put, one or
+    /// two levels down and ready-made.
+    var addOnly: [String] = []
     /// Neither read nor changed.
     var hidden: [String] = []
     /// Exceptions inside `hidden`, for reading only.
@@ -44,7 +47,8 @@ struct SandboxProfile: Equatable, Sendable {
     var text: String {
         let writable = writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
         let git = gitFolder.map(Self.real)
-        let protected = protected.flatMap(Self.places), hidden = hidden.flatMap(Self.places)
+        let addOnly = addOnly.map(Self.real)
+        let protected = (protected + self.addOnly).flatMap(Self.places), hidden = hidden.flatMap(Self.places)
         let devices = ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"].map { Self.filter("literal", $0) }
         // Its own terminal, and terminals it opens itself. Not another tab's.
         let terminals = [#"(literal (param "TTY"))"#, ##"(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))"##]
@@ -61,6 +65,8 @@ struct SandboxProfile: Equatable, Sendable {
                 + devices + terminals)
         if let git { rules += Self.gitRules(git, own: ownGitFolder.map(Self.real)) }
         rules += Self.rule("deny file-write*", protected.map { Self.filter("subpath", $0) })
+        rules += Self.rule("allow file-write-create", addOnly.map { Self.filter("regex", "^\(Self.escaped($0))/[^/]+(/[^/]+)?$") })
+        rules += Self.rule("allow file-write-mode", addOnly.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-read* file-write*", hidden.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
         // A rule names a path. Moving a folder around it, and putting another in

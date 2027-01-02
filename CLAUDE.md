@@ -5,7 +5,7 @@ macOS app for running parallel coding agents (Claude Code, Codex, Vibe, Pi, Open
 ## Build
 
 - `swift build` — debug build. **Does NOT compile the test target**: a syntactically broken test file builds clean here and only fails under `swift test`.
-- `swift test` — run test suite (1,035 tests, 79 suites; RealAgentTests and AgentMonkeyTests are skipped). Run this, not just `swift build`, before claiming anything works.
+- `swift test` — run test suite (1,038 tests, 79 suites; RealAgentTests and AgentMonkeyTests are skipped). Run this, not just `swift build`, before claiming anything works.
 - `scripts/bundle.sh` — release build via Xcode; auto-generates BuildInfo.swift; installs to /Applications
 - **Always run `scripts/bundle.sh` after code changes** — it archives via Xcode and installs to /Applications, which `swift build` does not do. It no longer dirties the tree: the committed `BuildInfo.swift` is restored on exit unless `--release` is passed. `--dry-run` stops before the archive.
 
@@ -81,6 +81,8 @@ Tests/                      — Swift Testing suites (@Suite/@Test), NOT XCTest
 - Five sandbox choices: off, canopy (Seatbelt around the whole agent, all five agents), and for Claude only
   claudeNative (Seatbelt, Bash only), dockerSbx (legacy, no resume), appleContainer. Anything user-facing about
   them belongs in `SandboxBackendUI`
+- What an agent obeys in its own folder (`ownFiles(in:)`) comes from the names in its *program*, not from what it
+  writes while you watch. `RealAgentTests` reports new ones after an agent's update
 - In a sandbox profile the last matching rule wins, and a rule names a path, not a file: also deny moving the
   folders around it. What a sandbox blocked: `log show --last 2m --predicate 'sender == "Sandbox"'`
 - `VERSION` file is the single source of truth for version numbers
