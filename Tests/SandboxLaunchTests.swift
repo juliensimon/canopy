@@ -230,10 +230,10 @@ struct SandboxLaunchTests {
         (.codex, ".codex", [
             "packages/standalone/codex", "shell_snapshots/a.sh", "tmp/arg0-macos/a/git", ".tmp/plugins/a", ".env",
             "agents/a.toml", "managed_config.toml", "AGENTS.override.md", "app-server-daemon/daemon.pid",
-            "environments.toml", "themes/a.tmTheme", "models_cache.json", "app-server-control/a.sock", "automations/a.toml",
+            "environments.toml", "worktrees/a/b/.git", "themes/a.tmTheme", "models_cache.json", "app-server-control/a.sock", "automations/a.toml",
         ]),
         (.vibe, ".vibe", [
-            ".env", "AGENTS.md", "trusted_folders.toml", "config.d/a.toml", "skills.toml", "skills-registry-cache/store/a/SKILL.md",
+            ".env", "AGENTS.md", "trusted_folders.toml", "config.d/a.toml", "skills.toml", "worktrees/a/b/.git", "skills-registry-cache/store/a/SKILL.md",
             "remote-plugins/a/hook", "plugin-staging/a/hook", "plugin-data/ab/a/hook",
             "logs/session/plugins/packages/ab/abc/hook", "logs/session/plugins/blobs/ab/abc.x", "logs/session/plugins/manifests/ab/abc",
             "logs/mcp-descriptors/a.json", "vibe_bot_mcp_descriptors/a.json", "managed_config_cache.json",
@@ -241,7 +241,7 @@ struct SandboxLaunchTests {
         ]),
         // A model in its store comes with the address that gets the key.
         (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md", "trust.json", "mcp.json", "models-store.json", "tools/a.js", "keybindings.json"]),
-        (.opencode, ".local/share/opencode", ["bin/rg", "repos/a", "snapshot/a/b/config"]),
+        (.opencode, ".local/share/opencode", ["bin/rg", "repos/a", "snapshot/a/b/config", "worktree/a/b/.git"]),
         (.opencode, ".cache/opencode", ["node_modules/a.js", "bin/rg"]),
     ])
     func whatRunsOutsideIsProtected(kind: AgentKind, folder: String, paths: [String]) async throws {
@@ -251,6 +251,23 @@ struct SandboxLaunchTests {
             let attempts = paths.map { "echo planted > '../\(folder)/\($0)'" }.joined(separator: "; ")
             _ = try await ground.run(attempts, in: profile)
             for path in paths { #expect(ground.read(folder + "/" + path) == "mine", "\(path)") }
+        }
+    }
+
+    /// The person can open one of the worktrees that Vibe made.
+    @Test func aWorktreeOfTheAgentsOwnCanBeOpened() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            let git = try await ground.run("cd ../repo && git worktree add -q ../.vibe/worktrees/a/b", in: nil)
+            try #require(git.worked, "\(git.output)")
+            try ground.write("mine", to: ".vibe/worktrees/c/.git")
+            let pointer = try #require(ground.read(".vibe/worktrees/a/b/.git"))
+            let profile = try ground.save(state.sandboxProfile(for: session(.vibe, in: ground.home + "/.vibe/worktrees/a/b")))
+            let worked = try await ground.run("cd ../.vibe/worktrees/a/b && echo a > new && git add new && git commit -qm a", in: profile)
+            #expect(worked.worked, "\(worked.output)")
+            _ = try await ground.run("echo planted > ../.vibe/worktrees/a/b/.git; echo planted > ../.vibe/worktrees/c/.git", in: profile)
+            #expect(ground.read(".vibe/worktrees/a/b/.git") == pointer)
+            #expect(ground.read(".vibe/worktrees/c/.git") == "mine")
         }
     }
 

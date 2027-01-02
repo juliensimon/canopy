@@ -51,6 +51,7 @@ struct VibeAdapter: AgentAdapter {
                 "utility_model_cache.json", "vibe_bot_mcp_descriptors", "logs/mcp-descriptors",
             ].map(folder.appendingPath),
             addOnly: copies,
+            worktrees: [folder.appendingPath("worktrees")],
             data: ["logs"],
             credentials: [".env", "oidc_tokens.json", "oidc_tokens.sealed.json", "mcp_oauth_tokens.json"].map(folder.appendingPath),
             servers: [folder.appendingPath("active")],

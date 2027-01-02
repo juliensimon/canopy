@@ -14,7 +14,7 @@ struct SandboxProfileTests {
         let file = try ground.save(SandboxProfile(writable: [ground.home + "/state"], addOnly: [ground.home + "/state/store"]))
         let added = try await ground.run("""
             mkdir -p ../state/tmp/new ../state/store/ef && echo a > ../state/tmp/new/hook && mv ../state/tmp/new ../state/store/ef/new \
-            && echo a > ../state/tmp/f && mv ../state/tmp/f ../state/store/ab/f && chmod -R a-w ../state/store/ef/new ../state/store/ab/f
+            && echo a > ../state/tmp/f && mv ../state/tmp/f ../state/store/ab/f && chmod a-w ../state/store/ef/new
             """, in: file)
         #expect(added.worked, "\(added.output)")
         #expect(ground.read("state/store/ef/new/hook") == "a\n")
@@ -25,6 +25,13 @@ struct SandboxProfileTests {
         // The swap itself works where it may.
         let swapped = try await ground.run("cd ../state && mkdir -p tmp/1 tmp/2 && echo a > tmp/1/a && \(swap("tmp/1", "tmp/2")) && cat tmp/2/a", in: file)
         #expect(swapped.worked, "\(swapped.output)")
+        // A hook that cannot start is a hook that says nothing.
+        let old = ground.home + "/state/store/ab/old"
+        for path in [old, old + "/hook", ground.home + "/state/store/ab"] {
+            let before = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+            #expect(try await !ground.run("chmod 0 '\(path)'", in: file).worked)
+            #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == before, "\(path)")
+        }
         for attempt in [
             "chmod u+w ../state/store/ab/old/hook ../state/store/ab/old && echo b > ../state/store/ab/old/hook", "rm -rf ../state/store/ab/old",
             "echo b > ../state/store/ab/old/new", "mkdir ../state/store/ab/old/new", "mkdir ../state/tmp/x && mv ../state/tmp/x ../state/store/ab/old/x",

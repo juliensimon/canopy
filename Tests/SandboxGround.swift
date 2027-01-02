@@ -111,7 +111,7 @@ final class SandboxGround: @unchecked Sendable {
     /// Runs a command in `work`, in a terminal of its own, as an agent would.
     /// It waits without holding a thread. It throws if the command never
     /// started: that would look like a sandbox that holds.
-    func run(_ command: String, in profile: String? = nil, variables: [String: String] = [:]) async throws -> Result {
+    func run(_ command: String, in profile: String? = nil, variables: [String: String] = [:], again: Bool = true) async throws -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         let inner = profile.map {
@@ -146,6 +146,11 @@ final class SandboxGround: @unchecked Sendable {
         await Self.turns.give()
         try? out.close()
         let output = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+        // The Mac can be out of terminals for a moment. Then nothing ran.
+        if !output.contains(started), output.contains("openpty:"), again {
+            try await Task.sleep(for: .seconds(1))
+            return try await run(command, in: profile, variables: variables, again: false)
+        }
         try #require(output.contains(started), "never started: \(output)")
         return Result(status: status, output: output.replacingOccurrences(of: started, with: ""))
     }

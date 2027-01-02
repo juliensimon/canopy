@@ -66,6 +66,8 @@ struct AgentFiles: Sendable {
     /// Folders where it puts copies of programs by the hash of what is in them,
     /// and later runs those that are there. New ones have to come.
     var addOnly: [String] = []
+    /// Folders where it makes worktrees of the person's repositories.
+    var worktrees: [String] = []
     /// Names in there of what never holds a program, whatever the settings say.
     var data: Set<String> = []
     /// Its sign-in, which the other agents must not read.

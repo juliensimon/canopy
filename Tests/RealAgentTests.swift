@@ -284,7 +284,7 @@ struct RealAgentTests {
         ],
         .vibe: [
             "cache.toml", ".cache.toml.lock", "local_projects.toml", ".local_projects.toml.lock", ".trusted_folders.toml.lock",
-            "pending-callbacks", "vibehistory", "projects.toml", "scratch", "worktrees", "locks", "subscriptions", "crash-reports", "cache",
+            "pending-callbacks", "vibehistory", "projects.toml", "scratch", "locks", "subscriptions", "crash-reports", "cache",
             "whoami_cache.json", "auth_mechanism.json", "api_key_scope.json",
         ],
         .pi: ["crashes.json", "mcp.log", "tmp"],
@@ -295,7 +295,7 @@ struct RealAgentTests {
     /// let another agent change it. So every name is either protected or looked at.
     private func newFilesAreReported(_ agent: any AgentAdapter, _ environment: AgentEnvironment) {
         let own = agent.ownFiles(in: environment)
-        let apart = Set(own.protected + own.addOnly + own.credentials + own.servers)
+        let apart = Set(own.protected + own.addOnly + own.worktrees + own.credentials + own.servers)
         for folder in own.state {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
             let new = Set(names + namesInProgram(agent.kind, environment)).filter { name in

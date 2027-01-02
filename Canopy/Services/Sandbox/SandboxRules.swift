@@ -85,7 +85,8 @@ extension SandboxRules {
             writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
-                + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") },
+                + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") }
+                + Agents.all.flatMap { $0.ownFiles(in: environment).worktrees }.flatMap { pointers(in: $0) },
             addOnly: own.addOnly,
             hidden: secrets(home: environment.home) + [configDir] + others + servers + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
@@ -276,6 +277,16 @@ extension SandboxRules {
             guard place != folder, isInside(place, folder), !isInside(place, repository) else { return nil }
             return Self.git(of: place) == Git(folder: repository, own: part, pointer: place.appendingPath(".git")) ? place : nil
         }.sorted()
+    }
+
+    /// The `.git` files of worktrees that an agent made in a folder of its own.
+    /// Git on the Mac obeys them when the person works there.
+    private static func pointers(in folder: String, depth: Int = 4) -> [String] {
+        let pointer = folder.appendingPath(".git")
+        if let found = kind(pointer) { return found == S_IFDIR ? [] : [pointer] }
+        guard depth > 0, kind(folder) == S_IFDIR else { return [] }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+            .flatMap { pointers(in: folder.appendingPath($0), depth: depth - 1) }
     }
 
     private static func kind(_ path: String) -> mode_t? {

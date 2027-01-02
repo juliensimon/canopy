@@ -66,7 +66,11 @@ struct SandboxProfile: Equatable, Sendable {
         if let git { rules += Self.gitRules(git, own: ownGitFolder.map(Self.real)) }
         rules += Self.rule("deny file-write*", protected.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-write-create", addOnly.map { Self.filter("regex", "^\(Self.escaped($0))/[^/]+(/[^/]+)?$") })
-        rules += Self.rule("allow file-write-mode", addOnly.map { Self.filter("subpath", $0) })
+        // Vibe makes the folders of a new copy read-only once it is in place.
+        rules += Self.rule("allow file-write-mode", addOnly.map {
+            "(require-all (vnode-type DIRECTORY) \(Self.filter("regex", "^\(Self.escaped($0))/[^/]+/[^/]+(/|$)")))"
+        })
+        rules += Self.rule("deny file-write-mode", addOnly.flatMap(Self.copies).map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-read* file-write*", hidden.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
         // A rule names a path. Moving a folder around it, and putting another in
@@ -179,6 +183,15 @@ struct SandboxProfile: Equatable, Sendable {
         let parent = (path as NSString).deletingLastPathComponent
         guard !parent.isEmpty, parent != path else { return path }
         return (real(parent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+    }
+
+    /// The folders two levels down that are there already.
+    private static func copies(in folder: String) -> [String] {
+        func names(_ path: String) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: path))?.sorted() ?? [] }
+        return names(folder).flatMap { first in names(folder + "/" + first).map { "\(folder)/\(first)/\($0)" } }.filter {
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0, isDirectory: &isFolder) && isFolder.boolValue
+        }
     }
 
     /// The path, and where it leads if it is a link: neither may be replaced.
