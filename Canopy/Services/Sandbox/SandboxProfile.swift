@@ -26,6 +26,17 @@ struct SandboxProfile: Equatable, Sendable {
     /// Folders like `protected`, in which something new may still be put, one or
     /// two levels down and ready-made.
     var addOnly: [String] = []
+    /// Folders in which an agent makes worktrees, two levels down. The `.git`
+    /// files in them come new, and then stay as they are.
+    var worktrees: [String] = []
+    /// A folder where an agent keeps something for every project, and the parts
+    /// of it that may be changed: whole folders, and all that starts like this.
+    struct PerProject: Equatable, Sendable {
+        var folder: String
+        var own: [String]
+        var ownPrefixes: [String]
+    }
+    var perProject: PerProject?
     /// Neither read nor changed.
     var hidden: [String] = []
     /// Exceptions inside `hidden`, for reading only.
@@ -50,10 +61,13 @@ struct SandboxProfile: Equatable, Sendable {
         let addOnly = addOnly.map(Self.real)
         let protected = (protected + self.addOnly).flatMap(Self.places), hidden = hidden.flatMap(Self.places)
         let devices = ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"].map { Self.filter("literal", $0) }
-        // Its own terminal, and terminals it opens itself. Not another tab's.
+        // Its own terminal, and terminals it opens itself. Not another tab's:
+        // someone types there.
         let terminals = [#"(literal (param "TTY"))"#, ##"(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))"##]
 
         var rules = ["(version 1)", "(allow default)", "(deny file-write*)"]
+        rules.append(##"(deny file-read* file-ioctl (regex #"^/dev/ttys[0-9]+$"))"##)
+        rules += Self.rule("allow file-read* file-ioctl", terminals)
         rules += Self.rule("allow file-write*", temporary.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-write*", temporaryExceptPrefixes.map { Self.filter("prefix", Self.real($0)) })
         // Before the session's own folders, which can be inside one of these.
@@ -64,6 +78,19 @@ struct SandboxProfile: Equatable, Sendable {
             writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
                 + devices + terminals)
         if let git { rules += Self.gitRules(git, own: ownGitFolder.map(Self.real)) }
+        for folder in worktrees.map({ Self.escaped(Self.real($0)) }) {
+            let pointers = [Self.filter("regex", "^\(folder)/(.*/)?\\.git$")]
+            rules += Self.rule("deny file-write*", pointers) + Self.rule("allow file-write-create", pointers)
+            rules += Self.rule("deny file-write-unlink", ["(require-all (vnode-type DIRECTORY) \(Self.filter("regex", "^\(folder)(/[^/]+)?(/[^/]+)?$")))"])
+        }
+        if let perProject {
+            rules += Self.rule("deny file-write*", [Self.filter("regex", "^\(Self.escaped(Self.real(perProject.folder)))/")])
+            rules += Self.rule(
+                "allow file-write*",
+                perProject.own.map { Self.filter("subpath", Self.real($0)) } + perProject.ownPrefixes.map { Self.filter("prefix", Self.real($0)) })
+            // The folder around a part, which can be missing.
+            rules += Self.rule("allow file-write-create", perProject.own.map { Self.filter("literal", Self.real(($0 as NSString).deletingLastPathComponent)) })
+        }
         rules += Self.rule("deny file-write*", protected.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-write-create", addOnly.map { Self.filter("regex", "^\(Self.escaped($0))/[^/]+(/[^/]+)?$") })
         // Vibe makes the folders of a new copy read-only once it is in place.
@@ -75,7 +102,7 @@ struct SandboxProfile: Equatable, Sendable {
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
         // A rule names a path. Moving a folder around it, and putting another in
         // its place, would get past it.
-        let fixed = Set((protected + hidden + [git].compactMap { $0 }).flatMap(Self.ancestors))
+        let fixed = Set((protected + hidden + [git].compactMap { $0 }).flatMap(Self.ancestors) + [perProject.map { Self.real($0.folder) }].compactMap { $0 })
             .filter { folder in (writable + added).contains { folder == $0 || folder.hasPrefix($0 + "/") } }
         rules += Self.rule("deny file-write-unlink", fixed.union(writable + added).sorted().map { Self.filter("literal", $0) })
         // The same for one that is missing, which could be moved in ready-made.
@@ -92,7 +119,18 @@ struct SandboxProfile: Equatable, Sendable {
             "(deny user-preference-write)",
             "(deny file-ioctl (ioctl-command TIOCSTI))",
         ]
-        rules += Self.rule("deny mach-lookup", Self.services.map { Self.filter("global-name", $0) })
+        // All the others are programs outside, or start them: Apple's containers,
+        // the iOS Simulator, the Keychain, and what anyone may install tomorrow.
+        rules.append("(deny mach-lookup)")
+        rules += Self.rule("allow mach-lookup", (Self.services + (network == .internet ? Self.internetServices : [])).map {
+            Self.filter("global-name", $0)
+        } + [
+            #"(xpc-service-name "com.apple.MTLCompilerService")"#,
+            // The parts of a browser find each other like this. It answers only
+            // the programs that it started itself. Careful: a class that ends
+            // with `-` makes this filter match every name there is.
+            ##"(global-name-regex #"^.*\.MachPortRendezvousServer\.[0-9]+$")"##,
+        ])
 
         let sockets = reachableSockets.map { "(remote unix-socket \(Self.filter("subpath", Self.real($0))))" }
         switch network {
@@ -100,8 +138,7 @@ struct SandboxProfile: Equatable, Sendable {
             rules.append("(deny network-outbound (remote unix-socket))")
             rules += Self.rule("allow network-outbound", [Self.filter("literal", "/private/var/run/mDNSResponder")] + sockets)
         case .thisMacOnly, .none:
-            // The second one downloads in the background for whoever asks.
-            rules += ["(deny network*)", #"(deny mach-lookup (global-name "com.apple.nsurlsessiond"))"#]
+            rules.append("(deny network*)")
         }
         if network == .thisMacOnly {
             rules += [
@@ -113,11 +150,19 @@ struct SandboxProfile: Equatable, Sendable {
         return rules.joined(separator: "\n") + "\n"
     }
 
-    /// Services that act outside for whoever asks.
+    /// The services of macOS that programs in the sandbox may talk to: who the
+    /// users are, where the temporary folder is, settings, fonts, logs, what
+    /// changed in a folder, which app opens what, and staying awake.
     private static let services = [
-        "com.apple.coreservices.launchservicesd", "com.apple.lsd.modifydb", "com.apple.coreservices.appleevents",
-        "com.apple.siri.VoiceShortcuts.xpc", "com.apple.DiskArbitration.diskarbitrationd",
-        "com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.pasteboard.1",
+        "com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper",
+        "com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon", "com.apple.fonts", "com.apple.FontObjectsServer",
+        "com.apple.logd", "com.apple.system.logger", "com.apple.system.notification_center", "com.apple.FSEvents",
+        "com.apple.lsd.mapdb", "com.apple.PowerManagement.control",
+        "com.apple.SystemConfiguration.configd", "com.apple.SystemConfiguration.DNSConfiguration",
+    ]
+    /// These reach the internet themselves: names, and checks of certificates.
+    private static let internetServices = [
+        "com.apple.dnssd.service", "com.apple.trustd", "com.apple.trustd.agent", "com.apple.TrustEvaluationAgent",
     ]
 
     /// Git runs programs named in its settings and hooks, and reads both from
@@ -133,7 +178,7 @@ struct SandboxProfile: Equatable, Sendable {
             "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD",
             "REBASE_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_NAMES",
         ]
-        return rule("deny file-write*", [
+        var rules = rule("deny file-write*", [
             filter("literal", git),
             filter("regex", "\(root)/\(worktree)modules(/|$)"),
             filter("regex", "\(root)/\(worktree)\(anyOf(running, orFoldedLetters: false))(/|$)"),
@@ -150,6 +195,22 @@ struct SandboxProfile: Equatable, Sendable {
         ]) + rule("deny file-write-unlink", [
             "(require-all (vnode-type DIRECTORY) \(filter("regex", "\(root)/worktrees(/[^/]+)?$")))",
         ])
+        // What the other folders of the repository are on, where the person or
+        // another session works. Git's own cleaning up locks them all.
+        let worktrees = git.appendingPath("worktrees")
+        // If it can't be read, nobody can say which ones are there.
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: worktrees))?.sorted()
+        let others: [String] = names.map { $0.map { worktrees + "/" + $0 }.filter { $0 != own } }
+            ?? (FileManager.default.fileExists(atPath: worktrees) ? [worktrees] : [])
+        rules += rule("deny file-write*", others.map { filter("subpath", $0) })
+        rules += rule("allow file-write*", others.map { filter("regex", "^\(escaped($0))/(HEAD\\.lock|logs(/HEAD(\\.lock)?)?)$") })
+        if let own, own != git {
+            rules += rule("deny file-write*", [
+                filter("regex", "\(root)/([^/]*HEAD|(shared)?index[^/]*|MERGE_[^/]*|AUTO_MERGE|SQUASH_MSG|COMMIT_EDITMSG|BISECT_[^/]*)$"),
+                filter("regex", "\(root)/info/(attributes|exclude|sparse-checkout|grafts)(\\.lock)?$"),
+            ])
+        }
+        return rules
     }
 
     /// - Parameter orFoldedLetters: also every name with other than plain

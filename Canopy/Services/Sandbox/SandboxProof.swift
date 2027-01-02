@@ -48,6 +48,7 @@ enum SandboxProof {
         if /usr/bin/defaults write "$NAME" a 1; then
           /usr/bin/defaults delete "$NAME"; echo "\(mark)change another app's settings"
         fi
+        /usr/bin/security list-keychains > /dev/null && echo '\(mark)ask the Keychain'
         kill -0 "$CANOPY" && echo '\(mark)stop another program'
         echo finished
         """

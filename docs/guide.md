@@ -102,14 +102,14 @@ The agent and every command it starts run under `sandbox-exec`, with a list of r
 |---|---|
 | **It can change** | its folder, the repository's commits and branches, its own files, the caches of package managers, temporary files |
 | **It can read** | everything else on your Mac, except what is in the next row |
-| **It can't read** | SSH keys, cloud sign-ins, `gh` and git sign-ins, `.netrc`, `.npmrc`, browser data, mail and messages, shell history, the Keychain, other agents' sign-ins, the addresses and passwords of servers that agents left running, and Canopy's own files |
-| **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, and the `.git` file of any worktree |
-| **It can't do** | open or control other apps, see the clipboard, signal or inspect other programs, type into another tab, talk to Docker, tmux or your SSH agent, leave a job behind for macOS to start |
+| **It can't read** | SSH keys, cloud sign-ins, `gh` and git sign-ins, what you type in other tabs, `.netrc`, `.npmrc`, browser data, mail and messages, shell history, the Keychain, other agents' sign-ins, the addresses and passwords of servers that agents left running, and Canopy's own files |
+| **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, Claude's notes and conversations of other projects, the `.git` file of any worktree, and what is checked out or staged in the repository's other worktrees |
+| **It can't do** | open or control other apps, see the clipboard, signal or inspect other programs, type into another tab, talk to Docker, Apple's containers, the iOS Simulator, tmux or your SSH agent, turn a folder without a repository into one, leave a job behind for macOS to start |
 
 In **Settings → Agents**, or for one project, you can add folders that agents may change, and files and folders they can't read.
 
 - **Signing in**: Claude's usual sign-in is in the Keychain, which the sandbox closes. So Claude asks once for a token, and Canopy keeps it in the Keychain. Not needed with an API key. Sign in to Vibe, Pi and OpenCode first in a session with the sandbox off
-- **Pushing**: off, because an agent that can use your SSH agent or GitHub sign-in can use them everywhere. You can allow it in the project's settings
+- **Pushing**: off, because an agent that can use your SSH agent or GitHub sign-in can use them everywhere, also to sign in to this Mac if Remote Login is on. You can allow it in the project's settings
 - **Agent flags**: Codex has a sandbox of its own, which can't run inside this one, so Canopy turns it off there. That also means Codex doesn't ask before each command
 
 **What an agent can still do in it:**
@@ -118,6 +118,8 @@ In **Settings → Agents**, or for one project, you can add folders that agents 
 - Read keys in the variables of your shell and of other running programs
 - Use services on this Mac, such as a local database
 - Move every branch of the repository, including `main`
+- Change what is checked out in a worktree that was made after the session started, and in submodules of the main folder
+- Put something on your clipboard. Look at what you paste into a shell
 - Change package caches and temporary files that other programs use later
 - Make other repositories inside its folder. Git obeys their settings when you use it there, or in the folder around them
 - Change project files that run commands, such as a `Makefile`, `.githooks` or `.mcp.json`. Look at the diff before you run them
@@ -131,7 +133,9 @@ In **Settings → Agents**, or for one project, you can add folders that agents 
 - Setting up a submodule for the first time. Commits don't work if the session's folder is itself a submodule
 - Removing a worktree with git. The folder goes, and `git worktree prune` in your own terminal does the rest
 - Sandboxes inside the sandbox. Use `swift build --disable-sandbox`
-- `ps`, `sudo`, disk images, Shortcuts, and pasting images with `Ctrl+V`
+- `git init` in a folder without a repository. Do it yourself before the session starts
+- Apps with windows, the iOS Simulator, containers, Spotlight (`mdfind`), `ps`, `sudo`, disk images, Shortcuts, and pasting images with `Ctrl+V`. Xcode builds, Gradle and browsers without a window work
+- Claude's notes for every project (`agent-memory`), and Codex's memories
 - Claude's background jobs, and a Claude that signs in with AWS keys
 - Undoing file changes in OpenCode
 - Connecting Claude to your editor with `/ide`
@@ -229,7 +233,7 @@ Sandboxing limits what an autonomous agent can reach if it misbehaves (a bad com
 - **The worktree itself** is writable by design. Code the agent writes there runs with full host privileges the moment *you* build or execute it. Sandboxing buys you a review checkpoint, not a guarantee about the code's contents.
 - **The project's main repository** is mounted writable in worktree sessions (git requires it: a worktree's commits write into the main repo's `.git`). The agent can therefore touch its other files and branches. In a Docker Sandbox it can also change `.git/config` and `.git/hooks`, which execute on the host when you run git there.
 - **A repository's main folder is less protected than a worktree.** Git needs to write in `.git` itself there. An Apple container can't change the git settings and hooks that are there, but it can add files next to them that change how git works. For work you don't trust, use a worktree session.
-- **Submodules, and repositories that the agent makes inside its folder**, have their own git settings, which the agent can change. Git on your Mac obeys them when you use it there, or in the folder around them.
+- **Submodules, and repositories that the agent makes inside its folder, or out of it if it has none**, have their own git settings, which the agent can change. Git on your Mac obeys them when you use it there, or in the folder around them.
 - **Claude's conversations** of all projects are readable and writable in an Apple container — that's what makes session resume work. That includes the notes Claude keeps for itself about each project.
 - **Outbound network is unrestricted** (Claude needs its API). Anything the agent can read — your repo's code and any secrets in it or in copied `.env` files — it can also transmit. Sandboxing is not an exfiltration barrier.
 - **Claude sandbox (Bash only) protects far less than the above.** It confines Bash and nothing else, confines writes to an allowlist but filters reads only through a deny-list (so credentials are readable), and shares the kernel and your user session. Treat it as a guardrail against an over-eager command, not as an isolation boundary.

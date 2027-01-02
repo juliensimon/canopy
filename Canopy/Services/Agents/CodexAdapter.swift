@@ -69,7 +69,7 @@ struct CodexAdapter: AgentAdapter {
             state: [folder],
             protected: [
                 "config.toml", "managed_config.toml", ".env", "hooks.json", "hooks", "prompts", "skills", "plugins", ".tmp",
-                "rules", "agents", "AGENTS.md", "AGENTS.override.md", "environments.toml", "themes", "automations",
+                "rules", "agents", "AGENTS.md", "AGENTS.override.md", "environments.toml", "themes", "automations", "memories",
                 // Comes with the instructions for each model.
                 "models_cache.json",
                 // Codex itself, and what every open session finds its programs with.

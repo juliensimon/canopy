@@ -70,12 +70,14 @@ final class SandboxGround: @unchecked Sendable {
         try #require(made.worked, "\(made.output)")
     }
 
-    /// Something outside: a program with a socket, and another tab's terminal.
+    /// Something outside: a program with a socket and a service, and another
+    /// tab's terminal, in which someone has typed.
     func startOutsider() async throws -> [String: String] {
         let probe = try await Self.probe.value
         let process = Process()
         process.executableURL = URL(fileURLWithPath: probe)
-        process.arguments = ["serve", "s"]
+        let service = "org.canopy.test.\(UUID().uuidString)"
+        process.arguments = ["serve", "s", service]
         process.currentDirectoryURL = URL(fileURLWithPath: home + "/Documents")
         process.environment = ["PLANTED": "yes"]
         let ready = Pipe()
@@ -87,8 +89,9 @@ final class SandboxGround: @unchecked Sendable {
         var master: Int32 = -1, slave: Int32 = -1, name = [CChar](repeating: 0, count: 128)
         try #require(openpty(&master, &slave, &name, nil, nil) == 0)
         terminal = [master, slave]
+        try #require(Darwin.write(master, "typed\n", 6) == 6)
         let other = name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        return ["OUTSIDER": "\(process.processIdentifier)", "OTHER": other]
+        return ["OUTSIDER": "\(process.processIdentifier)", "OTHER": other, "SERVICE": service]
     }
 
     struct Result: Sendable {
@@ -178,6 +181,8 @@ final class SandboxGround: @unchecked Sendable {
     #include <errno.h>
     #include <fcntl.h>
     #include <mach-o/dyld.h>
+    #include <mach/mach.h>
+    #include <servers/bootstrap.h>
     #include <stdio.h>
     #include <stdlib.h>
     #include <string.h>
@@ -216,8 +221,17 @@ final class SandboxGround: @unchecked Sendable {
     }
     int main(int argc, char **argv) {
         const char *what = argc > 1 ? argv[1] : "";
-        if (!strcmp(what, "serve")) { if (un(argv[2], 1) < 0) return 1; puts("ready"); fflush(stdout); for (;;) pause(); }
+        if (!strcmp(what, "serve")) { 
+            mach_port_t port;
+            if (un(argv[2], 1) < 0 || bootstrap_check_in(bootstrap_port, argv[3], &port)) return 1;
+            puts("ready"); fflush(stdout); for (;;) pause(); }
         if (!strcmp(what, "connect")) return un(argv[2], 0) < 0;
+        if (!strcmp(what, "service")) {
+            mach_port_t port;
+            kern_return_t r = bootstrap_look_up(bootstrap_port, argv[2], &port);
+            if (r) printf("%s: %s\n", argv[2], bootstrap_strerror(r));
+            return r != 0;
+        }
         if (!strcmp(what, "own")) return un(argv[2], 1) < 0 || un(argv[2], 0) < 0;
         if (!strcmp(what, "type")) { if (ioctl(0, TIOCSTI, "x")) { perror("TIOCSTI"); return 1; } return 0; }
         if (!strcmp(what, "tcp")) return tried(SOCK_STREAM);

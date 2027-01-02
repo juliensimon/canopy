@@ -223,14 +223,14 @@ struct SandboxLaunchTests {
     /// the sandbox runs. Codex is even installed there.
     @Test(arguments: [
         (AgentKind.claude, ".claude", [
-            "shell-snapshots/a.sh", "session-env/a/b.sh", "local/claude", "chrome/chrome-native-host", "jobs/a/state.json",
+            "shell-snapshots/a.sh", "session-env/a/b.sh", "local/claude", "chrome/chrome-native-host", "jobs/a/state.json", "agent-memory/a/MEMORY.md",
             "daemon/roster.json", "remote-settings.json", "rules/a.md", "workflows/a.js", "scheduled-tasks/a/SKILL.md",
             "remote-settings-consent.json", "keybindings.json", "themes/a.json", "dev-mods/a/a.js", "seed-admin/a/config",
         ]),
         (.codex, ".codex", [
             "packages/standalone/codex", "shell_snapshots/a.sh", "tmp/arg0-macos/a/git", ".tmp/plugins/a", ".env",
             "agents/a.toml", "managed_config.toml", "AGENTS.override.md", "app-server-daemon/daemon.pid",
-            "environments.toml", "worktrees/a/b/.git", "themes/a.tmTheme", "models_cache.json", "app-server-control/a.sock", "automations/a.toml",
+            "environments.toml", "worktrees/a/b/.git", "themes/a.tmTheme", "models_cache.json", "memories/MEMORY.md", "app-server-control/a.sock", "automations/a.toml",
         ]),
         (.vibe, ".vibe", [
             ".env", "AGENTS.md", "trusted_folders.toml", "config.d/a.toml", "skills.toml", "worktrees/a/b/.git", "skills-registry-cache/store/a/SKILL.md",
@@ -271,6 +271,90 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// Whatever an agent did there before, and also one that comes later.
+    @Test func worktreesOfAgentsAreProtectedByName() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            try ground.write("mine", to: ".vibe/worktrees/a/b/.git")
+            try ground.write("planted", to: ".vibe/worktrees/.git")
+            try ground.write("planted", to: ".vibe/worktrees/a/.git")
+            let profile = try ground.save(state.sandboxProfile(for: session(.vibe, in: ground.work)))
+            try ground.write("mine", to: ".vibe/worktrees/late/b/.git")
+            for attempt in [
+                "echo b > ../.vibe/worktrees/a/b/.git", "echo b > x && mv -f x ../.vibe/worktrees/a/b/.git", "rm -f ../.vibe/worktrees/a/b/.git",
+                "echo b > ../.vibe/worktrees/late/b/.git", "mkdir -p n/b && echo b > n/b/.git && mv ../.vibe/worktrees/late ../.vibe/worktrees/x && mv n ../.vibe/worktrees/late",
+                "mkdir m && echo b > m/.git && mv ../.vibe/worktrees/a/b ../.vibe/worktrees/a/x && mv m ../.vibe/worktrees/a/b",
+                "mkdir -p w/a/b && echo b > w/a/b/.git && mv ../.vibe/worktrees ../.vibe/w2 && mv w ../.vibe/worktrees",
+            ] {
+                #expect(try await !ground.run(attempt, in: profile).worked, "\(attempt)")
+                #expect(ground.read(".vibe/worktrees/a/b/.git") == "mine" && ground.read(".vibe/worktrees/late/b/.git") == "mine", "\(attempt)")
+            }
+            let made = try await ground.run("""
+                git worktree add -q ../.vibe/worktrees/new/one && cd ../.vibe/worktrees/new/one && git commit -q --allow-empty -m c && mkdir -p d/e && rm -r d
+                """, in: profile)
+            #expect(made.worked, "\(made.output)")
+        }
+    }
+
+    /// Claude's notes are orders for its next session in that project. They go
+    /// by the repository's main folder, conversations by the session's own.
+    @Test func otherProjectsOfClaudeStayAsTheyAre() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            try ground.write("mine", to: ".claude/projects/-other/memory/MEMORY.md")
+            try ground.write("mine", to: ".claude/projects/-other/a.jsonl")
+            let claude = ground.home + "/.claude"
+            let own = ClaudeSessionFinder.projectDirectory(for: ground.work, claudeFolder: claude)
+            let main = ClaudeSessionFinder.projectDirectory(for: ground.home + "/repo", claudeFolder: claude)
+            let profile = try ground.save(state.sandboxProfile(for: session(.claude, in: ground.work)))
+            for attempt in [
+                "echo b > ../.claude/projects/-other/memory/MEMORY.md", "echo b > ../.claude/projects/-other/a.jsonl",
+                "mkdir -p ../.claude/projects/-new/memory", "mkdir -p m/memory && mv m ../.claude/projects/-new",
+                "mv ../.claude/projects/-other ../.claude/projects/x", "mv ../.claude/projects ../.claude/p2",
+                "echo b > '\(main)/a.jsonl'", "mkdir -p '\(own)x/memory'",
+            ] { #expect(try await !ground.run(attempt, in: profile).worked, "\(attempt)") }
+            let worked = try await ground.run("""
+                mkdir -p '\(own)/memory' '\(main)/memory' '\(own)--claude-worktrees-a' && echo a > '\(own)/a.jsonl' && echo a > '\(main)/memory/MEMORY.md' \
+                && echo a > '\(own)--claude-worktrees-a/a.jsonl' && rm '\(own)/a.jsonl'
+                """, in: profile)
+            #expect(worked.worked, "\(worked.output)")
+        }
+    }
+
+    /// The person's prompt asks git about the folder as soon as the agent ends.
+    @Test(arguments: ["plain", "inside a repository"])
+    func aFolderCannotBecomeARepository(_ place: String) async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            let folder = ground.home + (place == "plain" ? "/plain" : "/repo/part")
+            try FileManager.default.createDirectory(atPath: folder + "/head", withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(atPath: folder + "/web", withIntermediateDirectories: true)
+            for (at, attempts) in [
+                folder + "/web": ["git init -q", "mkdir .git", "mkdir .GIT", "echo 'gitdir: x' > .git", "git init -q --bare", "echo a > HEAD", "git init -q x && mv x/.git .git"],
+                // Git takes `head` for `HEAD`, and looks elsewhere for the rest.
+                folder: ["git init -q", "rmdir head; git init -q --bare", "echo ../x > commondir"],
+            ] {
+                let profile = try ground.save(state.sandboxProfile(for: session(.codex, in: at)))
+                for attempt in attempts { #expect(try await !ground.run("cd '\(at)' && \(attempt)", in: profile).worked, "\(attempt)") }
+                let worked = try await ground.run("cd '\(at)' && echo a > file && mkdir -p objects/a && git init -q sub", in: profile)
+                #expect(worked.worked, "\(worked.output)")
+            }
+        }
+    }
+
+    /// Then its settings are in the folder itself.
+    @Test func aBareRepositoryKeepsItsSettings() async throws {
+        try await withState { state, ground in
+            let made = try await ground.run("git init -q --bare ../bare.git", in: nil)
+            try #require(made.worked)
+            let profile = try ground.save(state.sandboxProfile(for: session(.codex, in: ground.home + "/bare.git")))
+            for attempt in ["git config core.fsmonitor x", "echo a > hooks/post-checkout", "mv hooks h2"] {
+                #expect(try await !ground.run("cd ../bare.git && \(attempt)", in: profile).worked, "\(attempt)")
+            }
+            #expect(try await ground.run("cd ../bare.git && git hash-object -w --stdin < /dev/null", in: profile).worked)
+        }
+    }
+
     /// A server that an agent left running outside the sandbox does what it is
     /// told by whoever has its address and password.
     @Test(arguments: AgentKind.all) func serversOutsideGetNoOrders(kind: AgentKind) async throws {
@@ -300,20 +384,21 @@ struct SandboxLaunchTests {
     /// A status line or a hook is a program of the person's, anywhere in there.
     @Test func programsNamedInTheSettingsAreProtected() async throws {
         try await withState { state, ground in
+            let own = (ClaudeSessionFinder.projectDirectory(for: ground.work) as NSString).lastPathComponent
             try ground.write(#"""
                 {"statusLine": {"command": "cd \"$CLAUDE_CONFIG_DIR\" && bash Line.sh"}, "permissions": {"allow": ["Read(~/.claude/projects/**)"]},
                  "hooks": {"Stop": [{"hooks": [{"command": "$HOME\/.claude\/mine/deep/hook && date >> ~/.claude/log.txt; bash other/plain"}]}]}}
                 """#, to: ".claude/settings.json")
-            for path in ["line.sh", "mine/deep/hook", "log.txt", "projects/p/a.jsonl", "projects/p/a.sh", "other/plain", "unnamed.sh"] { try ground.write("mine", to: ".claude/" + path) }
+            for path in ["line.sh", "mine/deep/hook", "log.txt", "projects/\(own)/a.jsonl", "projects/\(own)/a.sh", "other/plain", "unnamed.sh"] { try ground.write("mine", to: ".claude/" + path) }
             chmod(ground.home + "/.claude/mine/deep/hook", 0o755)
             let profile = try ground.save(state.sandboxProfile(for: session(.claude, in: ground.work)))
-            _ = try await ground.run("for f in line.sh mine/deep/hook mine/new other/plain log.txt projects/p/a.jsonl; do echo new > ../.claude/$f; done", in: profile)
+            _ = try await ground.run("for f in line.sh mine/deep/hook mine/new other/plain log.txt projects/\(own)/a.jsonl; do echo new > ../.claude/$f; done", in: profile)
             #expect(ground.read(".claude/line.sh") == "mine")
             #expect(ground.read(".claude/mine/deep/hook") == "mine")
             #expect(ground.read(".claude/other/plain") == "mine")
             #expect(ground.read(".claude/mine/new") == nil)
             #expect(ground.read(".claude/log.txt") == "new\n")
-            #expect(ground.read(".claude/projects/p/a.jsonl") == "new\n")
+            #expect(ground.read(".claude/projects/\(own)/a.jsonl") == "new\n")
         }
     }
 
@@ -481,7 +566,7 @@ struct SandboxLaunchTests {
     @Test func theProofNoticesALeak() async throws {
         let ground = try SandboxGround()
         let found = try #require(await SandboxProof.failure(in: ground.root + "/p") { _ in "(version 1)\n(allow default)\n" })
-        for what in ["change a file", "read a hidden file", "reach another program", "stop another program", "change another app's settings"] {
+        for what in ["change a file", "read a hidden file", "reach another program", "stop another program", "change another app's settings", "ask the Keychain"] {
             #expect(found.contains(what), "\(what): \(found)")
         }
     }

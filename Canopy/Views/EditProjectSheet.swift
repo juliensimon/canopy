@@ -369,7 +369,7 @@ enum SandboxBackendUI {
         case .off:
             return "No isolation. \(agent.displayName) can read and write anything you can."
         case .canopy:
-            return "Runs the whole agent in a macOS sandbox. It can change this folder, its own files and package caches, and nothing else. It can't read your SSH keys, cloud sign-ins, browser data or Keychain. It can read your other files and use the internet."
+            return "Runs the whole agent in a macOS sandbox. It can change this folder, the repository's commits and branches, its own files, package caches and temporary files. It can't read your SSH keys, cloud sign-ins, browser data or Keychain. It can read your other files and use the internet."
         case .claudeNative:
             return "Sandboxes Bash only, via macOS Seatbelt — nothing to install. Writes are limited to an allowlist; reads are only deny-listed, so credentials remain readable. Session resume works."
         case .dockerSbx:

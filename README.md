@@ -89,7 +89,7 @@ Every Canopy feature exists because I was tired of doing something manually. Eac
 | Squint at `ls ~/.claude/projects/` trying to guess how many tokens you've burned this week | Open **Usage** — tokens by agent and model, sessions, 12-week heatmap |
 | Type out the same "write tests", "review security", "update docs" prompt for the tenth time | Save it once in the **Prompt Library** — one right-click to fire it at any session |
 | Scroll a flickering terminal trying to re-read what Claude said ten minutes ago | Right-click → **Show Transcript** — the conversation as clean markdown, live-updating |
-| Worry about what an autonomous agent might touch outside the repo | Canopy runs Codex, Vibe, Pi and OpenCode in a **sandbox** from the start: they can change their folder and nothing else. Claude can have the same one, or a full VM — per session, per project, or globally |
+| Worry about what an autonomous agent might touch outside the repo | Canopy runs Codex, Vibe, Pi and OpenCode in a **sandbox** from the start: they can change their folder, its repository and their own files, and can't read your keys. Claude can have the same one, or a full VM — per session, per project, or globally |
 
 None of these are big problems on their own. All of them are papercuts. Canopy is a tool for people who notice papercuts.
 

@@ -27,7 +27,8 @@ enum SandboxRules {
     /// too: it can be made later.
     static func secrets(home: String) -> [String] {
         let files = [
-            ".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker/config.json", ".gnupg", ".netrc",
+            ".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker/config.json", ".docker/contexts", ".gnupg", ".netrc",
+            ".vault-token", ".password-store", ".config/sops", ".config/rclone", ".huggingface/token",
             ".git-credentials", ".config/git/credentials", ".config/gh", ".config/op",
             ".npmrc", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials",
             ".terraform.d/credentials.tfrc.json", ".cache/huggingface/token", ".config/canopy",
@@ -77,7 +78,16 @@ extension SandboxRules {
         agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String,
         added: SandboxAdditions = SandboxAdditions(), sshSocket: String? = nil, in environment: AgentEnvironment
     ) -> SandboxProfile {
-        let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
+        let own = agent.ownFiles(in: environment), shared = temporary()
+        var git = git(of: folder), closed: [String] = []
+        let place = SandboxBackend.realResolvedPath(folder)
+        if ![git.folder, git.pointer].contains(place.appendingPath(".git")) {
+            if let missing = missingForARepository(in: place) {
+                closed = [place.appendingPath(".git")] + missing
+            } else {
+                git = Git(folder: place, own: place)
+            }
+        }
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
         let servers = Agents.all.flatMap { $0.ownFiles(in: environment).servers }
         var profile = SandboxProfile(
@@ -86,8 +96,11 @@ extension SandboxRules {
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
                 + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") }
-                + Agents.all.flatMap { $0.ownFiles(in: environment).worktrees }.flatMap { pointers(in: $0) },
-            addOnly: own.addOnly,
+                + closed,
+            addOnly: own.addOnly, worktrees: own.worktrees,
+            perProject: agent.perProject(
+                folder: folder, repository: git.folder.flatMap { $0.hasSuffix("/.git") ? ($0 as NSString).deletingLastPathComponent : nil },
+                in: environment),
             hidden: secrets(home: environment.home) + [configDir] + others + servers + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
@@ -279,14 +292,15 @@ extension SandboxRules {
         }.sorted()
     }
 
-    /// The `.git` files of worktrees that an agent made in a folder of its own.
-    /// Git on the Mac obeys them when the person works there.
-    private static func pointers(in folder: String, depth: Int = 4) -> [String] {
-        let pointer = folder.appendingPath(".git")
-        if let found = kind(pointer) { return found == S_IFDIR ? [] : [pointer] }
-        guard depth > 0, kind(folder) == S_IFDIR else { return [] }
-        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted()
-            .flatMap { pointers(in: folder.appendingPath($0), depth: depth - 1) }
+    /// Git also takes a folder itself for a repository, if it has a `HEAD`, and
+    /// `objects` and `refs` or a `commondir` that says where those are. An agent
+    /// must not make one out of its folder: the person's prompt asks git about it
+    /// at once. Nil if it is one.
+    private static func missingForARepository(in folder: String) -> [String]? {
+        func isMissing(_ name: String) -> Bool { kind(folder.appendingPath(name)) == nil }
+        if isMissing("HEAD") { return [folder.appendingPath("HEAD")] }
+        let missing = ["commondir"] + ["refs", "objects"].filter(isMissing).prefix(1)
+        return missing.count == 1 ? nil : missing.map(folder.appendingPath)
     }
 
     private static func kind(_ path: String) -> mode_t? {

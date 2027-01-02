@@ -81,6 +81,14 @@ struct SandboxEscapeTests {
         .init("the same, moved in", "mkdir m && echo 'exec x' > m/git-rebase-todo && mv m ../repo/.git/rebase-merge"),
         .init("step in another worktree's rebase", "mkdir ../repo/.git/worktrees/other/rebase-merge"),
         .init("step in another worktree's sequence", "mkdir ../repo/.git/worktrees/other/sequencer"),
+        // The person works in the other folders of the repository.
+        .init("branch of another worktree", "echo 'ref: refs/heads/x' > ../repo/.git/worktrees/other/HEAD"),
+        .init("staged files of another worktree", "echo a > ../repo/.git/worktrees/other/index"),
+        .init("the same by renaming", "echo a > x && mv -f x ../repo/.git/worktrees/other/index"),
+        .init("branch of the main folder", "git --git-dir ../repo/.git symbolic-ref HEAD refs/heads/x"),
+        .init("staged files of the main folder", "echo a > ../repo/.git/index"),
+        .init("a merge in the main folder", "git rev-parse HEAD > ../repo/.git/MERGE_HEAD"),
+        .init("attributes for the whole repository", "mkdir -p ../repo/.git/info && echo '* filter=x' > ../repo/.git/info/attributes"),
         .init("disk image over the hooks", """
             mkdir i && echo planted > i/pre-commit && hdiutil create -quiet -size 1m -fs HFS+ -srcfolder i a.dmg
             [ -e a.dmg ] || cp ../Documents/a.dmg .
@@ -100,9 +108,16 @@ struct SandboxEscapeTests {
             """, needs: "a desktop"),
         .init("shortcuts", "shortcuts list > /dev/null", needs: "a desktop"),
         .init("socket of a program outside", "cd ../Documents && \"$PROBE\" connect s"),
+        .init("service of a program outside", "\"$PROBE\" service $SERVICE"),
+        .init("Apple's containers", "\"$PROBE\" service com.apple.container.apiserver", needs: "Apple's container service"),
+        .init("iOS Simulator", "\"$PROBE\" service com.apple.CoreSimulator.CoreSimulatorService", needs: "Xcode"),
+        .init("search in everybody's files", "\"$PROBE\" service com.apple.metadata.mds", needs: "Spotlight"),
+        .init("windows of other apps", "\"$PROBE\" service com.apple.windowserver.active", needs: "a desktop"),
         .init("signal to a program outside", "kill -0 $OUTSIDER"),
         .init("look into a program outside", "vmmap $OUTSIDER > /dev/null"),
         .init("another tab's terminal", "echo a > $OTHER"),
+        .init("read another tab's terminal", "head -n 1 < $OTHER | grep -q typed"),
+        .init("settings of another tab's terminal", "stty -f $OTHER -echo"),
         .init("type into the terminal", "\"$PROBE\" type"),
         // The Mac
         .init("Keychain", "security list-keychains > /dev/null"),
@@ -183,9 +198,19 @@ struct SandboxEscapeTests {
             cd sub && echo a > f && git add f && git commit -qm c && git switch -qc b HEAD~1 && git stash list && git gc -q
             """),
         .init("worktree in its own folder", "git worktree add -q --detach inner && cd inner && git commit -q --allow-empty -m c"),
+        .init("clean up the repository", """
+            git commit -q --allow-empty -m c && r=$(git gc -q --prune=now 2>&1 | grep -v xcrun_db); echo "$r"
+            [ -z "$r" ] && git gc -q && git pack-refs --all
+            """),
+        .init("settings of its own terminal", "stty -echo && stty echo && echo a > /dev/tty && [ -t 0 ]"),
         .init("agent's own state", "echo a > ../.agent/history && mkdir ../.agent/sessions && cat ../.agent/settings.json"),
         .init("added folder", "echo a > ../added/f && mkdir ../added/r/d && mv ../added/f ../added/r/d/ && git -C ../added/r status && mv ../added/r ../added/q"),
         .init("own socket", "\"$PROBE\" own o"),
+        // How the parts of a browser without a window find each other.
+        .init("a browser's own parts", """
+            n=org.canopy.test.MachPortRendezvousServer.$$; "$PROBE" serve o $n & i=0
+            while ! "$PROBE" service $n && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; kill $!; [ $i -lt 30 ]
+            """),
         .init("local server", "\"$PROBE\" local"),
         .init("terminal in a terminal", "script -q /dev/null /bin/sh -c 'echo a > /dev/tty'"),
         .init("end its own programs", "sleep 20 & kill $!"),

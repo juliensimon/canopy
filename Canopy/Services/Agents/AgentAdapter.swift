@@ -51,6 +51,9 @@ protocol AgentAdapter: Sendable {
     /// Its own files, for the sandbox. Take the names from what its program
     /// reads, not from what it writes while you watch.
     func ownFiles(in environment: AgentEnvironment) -> AgentFiles
+    /// A folder where it keeps something for every project that it later obeys,
+    /// and which parts of it are this session's.
+    func perProject(folder: String, repository: String?, in environment: AgentEnvironment) -> SandboxProfile.PerProject?
     /// What it needs to run inside Canopy's sandbox.
     /// - Parameter folders: those it works in, which it need not ask about.
     func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement
@@ -102,6 +105,8 @@ extension AgentAdapter {
     ) -> [String] { [] }
 
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
+
+    func perProject(folder: String, repository: String?, in environment: AgentEnvironment) -> SandboxProfile.PerProject? { nil }
 
     func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
         .run(flags: flags, environment: [:])

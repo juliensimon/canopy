@@ -73,6 +73,25 @@ struct SandboxProfileTests {
         #expect(ground.read("state/settings.json") == "{}")
     }
 
+    /// From the main folder: the first worktree of a repository, and work there.
+    /// But not in one that somebody else was already in.
+    @Test func worktreesCanBeMadeFromTheMainFolder() async throws {
+        let ground = try SandboxGround()
+        try ground.write("[user]\nname = a\nemail = a@b.c\n", to: ".gitconfig")
+        let made = try await ground.run("git init -q && git commit -q --allow-empty -m x")
+        try #require(made.worked, "\(made.output)")
+        let git = ground.work + "/.git"
+        let profile = SandboxProfile(writable: [ground.work], gitFolder: git, ownGitFolder: git)
+        let file = try ground.save(profile)
+        let first = try await ground.run("git worktree add -q one && cd one && git commit -q --allow-empty -m c && cd .. && git switch -qc b && git gc -q", in: file)
+        #expect(first.worked, "\(first.output)")
+        let next = try ground.save(profile)
+        #expect(try await !ground.run("echo a > .git/worktrees/one/HEAD", in: next).worked)
+        #expect(try await !ground.run("echo a > .git/worktrees/one/index", in: next).worked)
+        let second = try await ground.run("git worktree add -q two && cd two && git commit -q --allow-empty -m c && cd .. && git switch -qc d && git gc -q", in: next)
+        #expect(second.worked, "\(second.output)")
+    }
+
     /// The rule names a path. Without this, moving the folder around it and
     /// putting another in its place gets past it.
     @Test func foldersAroundAProtectedFileCannotBeMoved() async throws {
@@ -197,7 +216,7 @@ struct SandboxProfileTests {
     @Test func thePrivatePlacesOfTheMacAreListed() {
         let home = "/Users/x"
         let secrets = SandboxRules.secrets(home: home)
-        for path in [".ssh", ".aws", ".gnupg", ".netrc", ".config/gh", ".config/canopy", ".zsh_history", ".npmrc", "Library/Keychains", "Library/Application Support/Google/Chrome"] {
+        for path in [".ssh", ".aws", ".gnupg", ".netrc", ".config/gh", ".config/canopy", ".zsh_history", ".npmrc", ".vault-token", ".password-store", ".config/sops", ".config/rclone", ".huggingface/token", ".docker/contexts", "Library/Keychains", "Library/Application Support/Google/Chrome"] {
             #expect(secrets.contains(home + "/" + path), "\(path)")
         }
         // Folders with programs or scripts in them are not caches.
