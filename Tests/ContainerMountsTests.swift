@@ -331,6 +331,11 @@ struct ContainerMountsTests {
             #expect(!result.worked && result.output.contains("leads somewhere else"), "\(result.output)")
             #expect(ground.read("started") == nil)
             #expect(state.prepareContainer(for: session)?.contains("Documents") == true)
+            #expect(throws: ContainerMounts.Refusal.self) {
+                try ContainerMounts(
+                    folder: folder, repositories: [], environment: AgentEnvironment(home: ground.home),
+                    own: ground.home + "/own", copies: ground.home + "/copies")
+            }
         }
     }
 

@@ -446,7 +446,7 @@ struct SandboxLaunchTests {
         try await withState { state, ground in
             let folder = ground.work + "/part", real = ground.home + "/Library/x"
             for path in [folder, real + "/sub"] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
-            try #require(try await ground.run("git init -q ../Library/x && git init -q --bare ../Library/bare").worked)
+            try #require(try await ground.run("git init -q ../Library/x && git init -q --bare ../Library/bare && mkdir -p ../Library/bare/modules/a").worked)
             let one = session(.codex, in: folder)
             for target in [real, real + "/sub", real + "/.git", ground.home + "/Library/bare"] {
                 try fm.removeItem(atPath: folder)
@@ -454,11 +454,20 @@ struct SandboxLaunchTests {
                 let profile = try ground.save(state.sandboxProfile(for: one))
                 for attempt in [
                     "echo a > part/planted", "echo a > ../Library/x/.git/planted", "echo a > ../Library/bare/planted",
-                    "mkdir ../Library/x/.git/rebase-merge", "mkdir ../Library/bare/rebase-merge",
+                    "mkdir ../Library/x/.git/rebase-merge", "mkdir ../Library/bare/rebase-merge", "mkdir ../Library/bare/modules/a/objects",
                 ] {
                     #expect(try await !ground.run(attempt, in: profile).worked, "\(target): \(attempt)")
                 }
             }
+            // And what is closed in it stays closed when it is back.
+            state.settings.sandboxHidden = [folder + "/key"]
+            let profile = try ground.save(state.sandboxProfile(for: one))
+            try fm.removeItem(atPath: folder)
+            try ground.write("private", to: "work/part/key")
+            for attempt in ["cat part/key", "mkdir part/.git", "git init -q part"] {
+                #expect(try await !ground.run(attempt, in: profile).worked, "\(attempt)")
+            }
+            #expect(try await ground.run("echo a > part/file", in: profile).worked)
         }
     }
 

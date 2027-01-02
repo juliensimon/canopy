@@ -36,6 +36,9 @@ struct ContainerMounts {
         self.copies = copies
         try makeFolder(copies)
         let git = SandboxRules.git(of: folder), roots = ([folder] + repositories).map(SandboxBackend.realResolvedPath)
+        guard roots[0] == folder else {
+            throw Refusal(errorDescription: "\(folder) leads somewhere else now. Close the tab and open the folder again.")
+        }
         for root in roots {
             add(root, at: root)
             try addGit(in: root, own: git.own)

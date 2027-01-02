@@ -60,13 +60,13 @@ struct SandboxProfile: Equatable, Sendable {
     static func arguments(text: String) -> [String] { ["-D", "TTY=/dev/null", "-p", text] }
 
     var text: String {
-        func place(_ path: String) -> String {
-            folder.map { path == $0 || path.hasPrefix($0 + "/") } == true ? path : Self.real(path)
-        }
+        func isInFolder(_ path: String) -> Bool { folder.map { path == $0 || path.hasPrefix($0 + "/") } == true }
+        func place(_ path: String) -> String { isInFolder(path) ? path : Self.real(path) }
+        func places(_ path: String) -> [String] { (isInFolder(path) ? [path] : []) + Self.places(path) }
         let writable = ([folder].compactMap { $0 } + writable).map(place), added = added.map(Self.real), temporary = temporary.map(Self.real)
         let git = gitFolder.map(place)
         let addOnly = addOnly.map(Self.real)
-        let protected = (protected + self.addOnly).flatMap(Self.places), hidden = hidden.flatMap(Self.places)
+        let protected = (protected + self.addOnly).flatMap(places), hidden = hidden.flatMap(places)
         let devices = ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"].map { Self.filter("literal", $0) }
         // Its own terminal, and terminals it opens itself. Not another tab's:
         // someone types there.
