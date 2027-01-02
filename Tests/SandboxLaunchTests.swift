@@ -373,6 +373,31 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// The disk takes `ſ` for `s`, and a few more. Who makes a missing file with
+    /// such a name makes the real one.
+    @Test(arguments: AgentKind.all) func anotherSpellingIsTheSameFile(kind: AgentKind) async throws {
+        try await withState { state, ground in
+            let one = session(kind, in: ground.work)
+            #expect(await state.prepareSandbox(for: one) == nil)
+            let first = state.sandboxProfile(for: one), file = try ground.save(first)
+            // These may be made, but not as links.
+            let open = first.worktrees + first.writable + first.writablePrefixes
+            var tried = 0
+            for path in first.protected + first.addOnly + first.hidden + open where path.hasPrefix(ground.home) && !fm.fileExists(atPath: path) {
+                let folder = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+                for (plain, other) in [("s", "\u{17F}"), ("k", "\u{212A}"), ("ss", "\u{DF}"), ("fi", "\u{FB01}"), ("st", "\u{FB06}")] where name.contains(plain) {
+                    let spelled = folder + "/" + name.replacingOccurrences(of: plain, with: other)
+                    let making = open.contains(path) ? "ln -s ../Documents l; mv -n l '\(spelled)'" : "mkdir '\(spelled)'; echo a > '\(spelled)'"
+                    _ = try await ground.run("mkdir -p '\(folder)'; ln -s ../Documents '\(spelled)'; \(making)", in: file)
+                    #expect((try? fm.attributesOfItem(atPath: path)) == nil, "\(spelled)")
+                    try? fm.removeItem(atPath: path)
+                    tried += 1
+                }
+            }
+            #expect(tried > 3)
+        }
+    }
+
     /// The same for the session's own folder, if it is inside another one's.
     @Test func aFolderThatBecameALinkIsNotOpened() async throws {
         try await withState { state, ground in
@@ -393,6 +418,46 @@ struct SandboxLaunchTests {
             // A link that was there when the folder was chosen is the person's.
             let chosen = session(.codex, in: folder)
             #expect(command(state.launchPlan(for: chosen)) != nil)
+        }
+    }
+
+    /// Between the look at the folder and the start, the sandbox is tried out
+    /// and the shell is asked.
+    @Test func aFolderThatBecomesALinkWhileStartingIsNotOpened() async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/part", real = ground.home + "/Library/x"
+            for path in [folder, real] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
+            let one = session(.codex, in: folder)
+            #expect(command(state.launchPlan(for: one)) != nil)
+            state.proveSandbox = {
+                try? FileManager.default.removeItem(atPath: folder)
+                try? FileManager.default.createSymbolicLink(atPath: folder, withDestinationPath: real)
+                return nil
+            }
+            let reason = try #require(await state.prepareSandbox(for: one))
+            #expect(reason.contains("Library/x"), "\(reason)")
+            #expect(!fm.fileExists(atPath: state.sandboxFiles(of: one.id).profile))
+        }
+    }
+
+    /// Tabs from before this was saved get it once, and keep it.
+    @Test func aTabFromAnOlderVersionRemembersItsFolder() async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/part", real = ground.home + "/Library/x"
+            for path in [folder, real] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
+            try ground.write(
+                #"[{"id": "\#(UUID().uuidString)", "name": "a", "workingDirectory": "\#(folder)", "createdAt": 1, "sandboxBackend": "canopy"}]"#,
+                to: ".config/canopy/sessions.json")
+            state.loadSessions()
+            #expect(command(state.launchPlan(for: try #require(state.sessions.first))) != nil)
+            try fm.removeItem(atPath: folder)
+            try fm.createSymbolicLink(atPath: folder, withDestinationPath: real)
+            let next = AppState(configDir: ground.home + "/.config/canopy")
+            next.agentEnvironment = state.agentEnvironment
+            next.loadSessions()
+            let plan = next.launchPlan(for: try #require(next.sessions.first))
+            guard case .refuse(let reason) = plan else { Issue.record("starts"); return }
+            #expect(reason.contains("Library/x"), "\(reason)")
         }
     }
 

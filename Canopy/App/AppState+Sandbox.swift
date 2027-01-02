@@ -93,7 +93,10 @@ extension AppState {
                 chmod(file.path, 0o600)
             }
             let access = sandboxAdditions(for: session).allowsPush ? await pushAccess() : nil
-            try sandboxFiles(of: session.id).write(sandboxProfile(for: session, sshSocket: access?.sshSocket).text)
+            let text = sandboxProfile(for: session, sshSocket: access?.sshSocket).text
+            // Asking took time, and the folder can lead somewhere else by now.
+            guard let place = session.realDirectory, text.contains(SandboxProfile.subpath(place)) else { return Self.leadsElsewhere(session) }
+            try sandboxFiles(of: session.id).write(text)
             try prepareGitHub(for: session, access)
             return nil
         } catch {

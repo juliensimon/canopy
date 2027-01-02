@@ -1234,6 +1234,13 @@ final class AppState: ObservableObject {
         didLoadSessions = true
         guard let decoded = load(sessionsFile)?.elements else { return }
         sessions = decoded
+        if sessions.contains(where: { $0.realDirectory == nil }) {
+            for i in sessions.indices where sessions[i].realDirectory == nil {
+                sessions[i].realDirectory = SandboxBackend.realResolvedPath(sessions[i].workingDirectory)
+            }
+            // Before any agent runs that could change where it leads.
+            saveSessions()
+        }
         // Fill in missing Claude session IDs from disk -- never overwrite one
         // we already have. An established id is user data: the newest-mtime
         // heuristic cannot tell which conversation belongs to which tab, so an
@@ -1284,7 +1291,7 @@ struct SessionInfo: Identifiable, Codable {
     let workingDirectory: String
     /// Where the folder led when the tab was made. An agent in a folder around
     /// it could put a link there, and a sandbox would open what it leads to.
-    let realDirectory: String?
+    var realDirectory: String?
     let createdAt: Date
 
     // Phase 2: worktree-backed session info
