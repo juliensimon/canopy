@@ -10,6 +10,9 @@ import Foundation
 struct SandboxProfile: Equatable, Sendable {
     enum Network: Equatable, Sendable { case internet, thisMacOnly, none }
 
+    /// The session's own folder, where it was when the person opened it. The
+    /// rules take this name as it is: who puts a link there opens nothing.
+    var folder: String?
     /// Files and folders, with everything in them, that may be changed.
     var writable: [String] = []
     /// `~/.claude.json` here also covers its lock and its backups.
@@ -56,7 +59,7 @@ struct SandboxProfile: Equatable, Sendable {
     static func arguments(text: String) -> [String] { ["-D", "TTY=/dev/null", "-p", text] }
 
     var text: String {
-        let writable = writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
+        let writable = [folder].compactMap { $0 } + writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
         let git = gitFolder.map(Self.real)
         let addOnly = addOnly.map(Self.real)
         let protected = (protected + self.addOnly).flatMap(Self.places), hidden = hidden.flatMap(Self.places)
@@ -143,7 +146,7 @@ struct SandboxProfile: Equatable, Sendable {
             ##"(global-name-regex #"^.*\.MachPortRendezvousServer\.[0-9]+$")"##,
         ])
 
-        let sockets = reachableSockets.map { "(remote unix-socket \(Self.filter("subpath", Self.real($0))))" }
+        let sockets = ([folder].compactMap { $0 } + reachableSockets.map(Self.real)).map { "(remote unix-socket \(Self.filter("subpath", $0)))" }
         switch network {
         case .internet:
             rules.append("(deny network-outbound (remote unix-socket))")

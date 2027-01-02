@@ -80,20 +80,21 @@ extension SandboxRules {
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), shared = temporary()
         var git = git(of: folder), closed: [String] = []
-        let place = SandboxBackend.realResolvedPath(folder)
-        if ![git.folder, git.pointer].contains(place.appendingPath(".git")) {
+        // Found through a link that was put there just now.
+        if let found = git.pointer ?? git.folder, !isInside(folder, (found as NSString).deletingLastPathComponent) { git = Git() }
+        if ![git.folder, git.pointer].contains(folder.appendingPath(".git")) {
             // Git looks there first, also in a bare repository.
-            closed = [place.appendingPath(".git")]
-            if let missing = missingForARepository(in: place) {
+            closed = [folder.appendingPath(".git")]
+            if let missing = missingForARepository(in: folder) {
                 closed += missing
             } else {
-                git = Git(folder: place, own: place)
+                git = Git(folder: folder, own: folder)
             }
         }
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
         let servers = Agents.all.flatMap { $0.ownFiles(in: environment).servers }
         var profile = SandboxProfile(
-            writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
+            folder: folder, writable: [files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
@@ -106,7 +107,7 @@ extension SandboxRules {
             hidden: secrets(home: environment.home) + [configDir] + others + servers + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
-            reachableSockets: [folder, files.temporary])
+            reachableSockets: [files.temporary])
         if let socket = sshSocket.flatMap({ Self.sshSocket($0, outside: profile) }) { profile.reachableSockets.append(socket) }
         return profile
     }
@@ -115,7 +116,7 @@ extension SandboxRules {
     /// another program's in its place. Every link on the way counts.
     static func sshSocket(_ path: String, outside profile: SandboxProfile) -> String? {
         guard path.hasPrefix("/") else { return nil }
-        let open = (profile.writable + profile.added + profile.temporary).map(SandboxBackend.realResolvedPath)
+        let open = ([profile.folder].compactMap { $0 } + profile.writable + profile.added + profile.temporary).map(SandboxBackend.realResolvedPath)
         var found = "", rest = path.split(separator: "/").map(String.init), links = 0
         while !rest.isEmpty {
             let name = rest.removeFirst()

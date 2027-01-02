@@ -12,7 +12,7 @@ extension AppState {
     func sandboxProfile(for session: SessionInfo, sshSocket: String? = nil) -> SandboxProfile {
         guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
         return SandboxRules.profile(
-            agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
+            agent: agent, folder: session.realDirectory ?? SandboxBackend.realResolvedPath(session.workingDirectory), files: sandboxFiles(of: session.id),
             configDir: configDir, added: sandboxAdditions(for: session), sshSocket: sshSocket, in: knownEnvironment)
     }
 
@@ -93,10 +93,9 @@ extension AppState {
                 chmod(file.path, 0o600)
             }
             let access = sandboxAdditions(for: session).allowsPush ? await pushAccess() : nil
-            let text = sandboxProfile(for: session, sshSocket: access?.sshSocket).text
-            // Asking took time, and the folder can lead somewhere else by now.
-            guard let place = session.realDirectory, text.contains(SandboxProfile.subpath(place)) else { return Self.leadsElsewhere(session) }
-            try sandboxFiles(of: session.id).write(text)
+            // Asking took time.
+            if let reason = leadsElsewhere(session) { return reason }
+            try sandboxFiles(of: session.id).write(sandboxProfile(for: session, sshSocket: access?.sshSocket).text)
             try prepareGitHub(for: session, access)
             return nil
         } catch {
@@ -108,14 +107,21 @@ extension AppState {
     /// - Returns: why it can't start, in words for the user.
     func prepareContainer(for session: SessionInfo) -> String? {
         let files = sandboxFiles(of: session.id)
+        if let reason = leadsElsewhere(session) { return reason }
         do {
             let mounts = try ContainerMounts(
                 folder: session.workingDirectory, repositories: extraMountPaths(for: session), environment: knownEnvironment,
                 own: configDir.appendingPath("v2/container"), copies: files.folder).mounts
+            let place = SandboxBackend.realResolvedPath(session.workingDirectory)
             let run = SandboxBackend.containerRun(
                 disableAltScreen: settings.disableAltScreen, vmName: vm(for: session)?.name,
-                folder: SandboxBackend.realResolvedPath(session.workingDirectory), mounts: mounts)
-            try "exec \(run) \"$@\"\n".write(toFile: files.container, atomically: true, encoding: .utf8)
+                folder: place, mounts: mounts)
+            let quoted = SandboxBackend.shellSingleQuoted(place)
+            try """
+                [ "$(/bin/realpath \(quoted))" = \(quoted) ] || { echo "This tab's folder leads somewhere else now. Claude was not started."; exit 1; }
+                exec \(run) "$@"
+
+                """.write(toFile: files.container, atomically: true, encoding: .utf8)
             return nil
         } catch {
             return "Canopy could not set up the container, so Claude was not started. \(error.localizedDescription)"

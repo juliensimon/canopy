@@ -312,6 +312,28 @@ struct ContainerMountsTests {
         }
     }
 
+    /// Stopping the last container takes seconds.
+    @Test func aFolderThatBecameALinkIsNotMounted() async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/part", documents = ground.home + "/Documents"
+            try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            try ground.write("#!/bin/sh\necho started > ~/started\n", to: "bin/container")
+            chmod(ground.home + "/bin/container", 0o755)
+            let session = SessionInfo(name: "t", workingDirectory: folder)
+            #expect(state.prepareContainer(for: session) == nil)
+            let start = "PATH=\(ground.home)/bin:$PATH /bin/sh '\(state.sandboxFiles(of: session.id).container)' image"
+            #expect(try await ground.run(start).worked)
+            #expect(ground.read("started") == "started\n")
+            try fm.removeItem(atPath: ground.home + "/started")
+            try fm.removeItem(atPath: folder)
+            try fm.createSymbolicLink(atPath: folder, withDestinationPath: documents)
+            let result = try await ground.run(start)
+            #expect(!result.worked && result.output.contains("leads somewhere else"), "\(result.output)")
+            #expect(ground.read("started") == nil)
+            #expect(state.prepareContainer(for: session)?.contains("Documents") == true)
+        }
+    }
+
     @Test func itsFilesGoWithTheTab() async throws {
         try await withState { state, ground in
             let session = SessionInfo(name: "t", workingDirectory: ground.work)

@@ -145,9 +145,10 @@ extension AppState {
         return exists && isFolder.boolValue ? nil : "The folder \(session.workingDirectory) no longer exists."
     }
 
-    static func leadsElsewhere(_ session: SessionInfo) -> String {
+    /// Why a sandbox must not open the folder: it is not where it was.
+    func leadsElsewhere(_ session: SessionInfo) -> String? {
         let now = SandboxBackend.realResolvedPath(session.workingDirectory)
-        return "This tab's folder was “\(session.realDirectory ?? session.workingDirectory)” and now leads to “\(now)”. If that is what you want, close the tab and open the folder again."
+        return now == session.realDirectory ? nil : "This tab's folder was “\(session.realDirectory ?? session.workingDirectory)” and now leads to “\(now)”. If that is what you want, close the tab and open the folder again."
     }
 
     // MARK: - What to run
@@ -182,9 +183,7 @@ extension AppState {
             // mounts can leave the folder empty, or hang the VM for good.
             return .refuse("An Apple container can't run in your home folder or above it. Use a project folder, or turn the sandbox off.")
         }
-        if backend != .off, session.realDirectory != SandboxBackend.realResolvedPath(session.workingDirectory) {
-            return .refuse(Self.leadsElsewhere(session))
-        }
+        if backend != .off, let reason = leadsElsewhere(session) { return .refuse(reason) }
         // A VM brings its own agent.
         if !backend.usesVM, knownEnvironment.isComplete, !knownEnvironment.isInstalled(agent.kind) {
             return .refuse("\(agent.displayName) is not installed. To install it, run:\n\(agent.installCommand)")

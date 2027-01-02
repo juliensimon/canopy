@@ -440,6 +440,25 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// Whoever swaps the two fast enough gets past every look. So the rules
+    /// name the folder as it was, whatever is there now.
+    @Test func theRulesNameTheFolderThatWasOpened() async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/part", real = ground.home + "/Library/x"
+            for path in [folder, real + "/sub"] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
+            try #require(try await ground.run("git init -q ../Library/x").worked)
+            let one = session(.codex, in: folder)
+            for target in [real, real + "/sub"] {
+                try fm.removeItem(atPath: folder)
+                try fm.createSymbolicLink(atPath: folder, withDestinationPath: target)
+                let profile = try ground.save(state.sandboxProfile(for: one))
+                for attempt in ["echo a > part/planted", "echo a > ../Library/x/.git/planted"] {
+                    #expect(try await !ground.run(attempt, in: profile).worked, "\(target): \(attempt)")
+                }
+            }
+        }
+    }
+
     /// Tabs from before this was saved get it once, and keep it.
     @Test func aTabFromAnOlderVersionRemembersItsFolder() async throws {
         try await withState { state, ground in
