@@ -82,8 +82,10 @@ extension SandboxRules {
         var git = git(of: folder), closed: [String] = []
         let place = SandboxBackend.realResolvedPath(folder)
         if ![git.folder, git.pointer].contains(place.appendingPath(".git")) {
+            // Git looks there first, also in a bare repository.
+            closed = [place.appendingPath(".git")]
             if let missing = missingForARepository(in: place) {
-                closed = [place.appendingPath(".git")] + missing
+                closed += missing
             } else {
                 git = Git(folder: place, own: place)
             }

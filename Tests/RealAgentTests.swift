@@ -367,6 +367,7 @@ struct RealAgentTests {
                   attributes[.type] as? FileAttributeType == .typeDirectory else { continue }
             try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
         }
+        SandboxGround.removeTemporaryFolders(config: home + "/config")
         #expect(throws: Never.self) { try files.removeItem(atPath: home) }
         if Self.isSandboxed { rmdir((home as NSString).deletingLastPathComponent) }
     }

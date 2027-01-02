@@ -1282,6 +1282,9 @@ struct SessionInfo: Identifiable, Codable {
     let id: UUID
     var name: String
     let workingDirectory: String
+    /// Where the folder led when the tab was made. An agent in a folder around
+    /// it could put a link there, and a sandbox would open what it leads to.
+    let realDirectory: String?
     let createdAt: Date
 
     // Phase 2: worktree-backed session info
@@ -1346,7 +1349,7 @@ struct SessionInfo: Identifiable, Codable {
     var unknownSandbox: String? { sandboxChoice?.unknownName }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, workingDirectory, createdAt, projectId, branchName, worktreePath
+        case id, name, workingDirectory, realDirectory, createdAt, projectId, branchName, worktreePath
         case agent, agentSessionId, agentFlags, baseBranch
         case sandboxChoice = "sandboxBackend"
     }
@@ -1362,6 +1365,7 @@ struct SessionInfo: Identifiable, Codable {
         id = try container.decode(UUID.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        realDirectory = try container.decodeIfPresent(String.self, forKey: .realDirectory)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
         branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
@@ -1403,6 +1407,7 @@ struct SessionInfo: Identifiable, Codable {
         self.id = id
         self.name = name
         self.workingDirectory = workingDirectory
+        self.realDirectory = SandboxBackend.realResolvedPath(workingDirectory)
         self.projectId = projectId
         self.branchName = branchName
         self.worktreePath = worktreePath

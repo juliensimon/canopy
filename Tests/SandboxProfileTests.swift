@@ -213,6 +213,15 @@ struct SandboxProfileTests {
         #expect(try await !ground.run("echo no > ../shared/claude-501/other", in: profile).worked)
     }
 
+    /// It can be emptied and moved away, and the next start looks where it leads.
+    @Test func theSharedTemporaryFolderCannotBecomeALink() async throws {
+        let ground = try SandboxGround()
+        try ground.write("theirs", to: "shared/a")
+        let profile = try ground.save(SandboxProfile(writable: [ground.work], temporary: [ground.home + "/shared"]))
+        let result = try await ground.run("mv ../shared moved; rm -rf ../shared; ln -s ../Documents ../shared || { ln -s ../Documents l; mv -n l ../shared; }", in: profile)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: ground.home + "/shared")) == nil, "\(result.output)")
+    }
+
     @Test func thePrivatePlacesOfTheMacAreListed() {
         let home = "/Users/x"
         let secrets = SandboxRules.secrets(home: home)

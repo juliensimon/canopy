@@ -30,7 +30,17 @@ final class SandboxGround: @unchecked Sendable {
     deinit {
         outsider?.terminate()
         for end in terminal { close(end) }
+        Self.removeTemporaryFolders(config: home + "/.config/canopy")
         try? FileManager.default.removeItem(atPath: root)
+    }
+
+    /// Each sandboxed session has a folder in /tmp that goes when its tab is
+    /// closed. Tests end with their tabs open.
+    static func removeTemporaryFolders(config: String) {
+        let root = config + "/v2/sandbox"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [] {
+            if let id = UUID(uuidString: name) { SandboxFiles(id: id, in: root).remove() }
+        }
     }
 
     func write(_ text: String, to path: String) throws {

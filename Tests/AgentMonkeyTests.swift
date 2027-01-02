@@ -549,6 +549,7 @@ private final class Monkey {
         print("MONKEY seed \(seed): \(steps) steps, \(quits) quits, \(born.count) tabs, \(Set(log.map(\.pid)).count) agents, \(Set(log.map(\.id)).count) conversations, \(moves.count) changes of conversation, longest wait \(String(format: "%.2f", clock.worst.time)) s \(clock.worst.during)")
         print("MONKEY did \(notes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
         for (what, count) in problems.sorted(by: { $0.value > $1.value }) { print("MONKEY PROBLEM \(count)× \(what)") }
+        SandboxGround.removeTemporaryFolders(config: root + "/config")
         if problems.isEmpty { try? FileManager.default.removeItem(atPath: root) } else { print("MONKEY kept \(root)") }
     }
 

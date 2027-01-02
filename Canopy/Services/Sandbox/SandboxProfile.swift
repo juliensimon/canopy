@@ -84,12 +84,17 @@ struct SandboxProfile: Equatable, Sendable {
             rules += Self.rule("deny file-write-unlink", ["(require-all (vnode-type DIRECTORY) \(Self.filter("regex", "^\(folder)(/[^/]+)?(/[^/]+)?$")))"])
         }
         if let perProject {
-            rules += Self.rule("deny file-write*", [Self.filter("regex", "^\(Self.escaped(Self.real(perProject.folder)))/")])
+            // By name, not where they lead: an agent can put a link there, and
+            // the next start would open what it leads to.
+            let base = Self.real(perProject.folder)
+            func place(_ path: String) -> String { base + path.dropFirst(perProject.folder.count) }
+            let own = perProject.own.map(place), around = own.map { ($0 as NSString).deletingLastPathComponent }
+            rules += Self.rule("deny file-write*", [Self.filter("regex", "^\(Self.escaped(base))/")])
             rules += Self.rule(
                 "allow file-write*",
-                perProject.own.map { Self.filter("subpath", Self.real($0)) } + perProject.ownPrefixes.map { Self.filter("prefix", Self.real($0)) })
+                own.map { Self.filter("subpath", $0) } + perProject.ownPrefixes.map { Self.filter("prefix", place($0)) })
             // The folder around a part, which can be missing.
-            rules += Self.rule("allow file-write-create", perProject.own.map { Self.filter("literal", Self.real(($0 as NSString).deletingLastPathComponent)) })
+            rules += Self.rule("allow file-write-create", around.map { Self.filter("literal", $0) })
         }
         rules += Self.rule("deny file-write*", protected.map { Self.filter("subpath", $0) })
         rules += Self.rule("allow file-write-create", addOnly.map { Self.filter("regex", "^\(Self.escaped($0))/[^/]+(/[^/]+)?$") })
@@ -109,6 +114,12 @@ struct SandboxProfile: Equatable, Sendable {
         rules += Self.rule(
             "deny file-write-create",
             fixed.filter { !FileManager.default.fileExists(atPath: $0) }.sorted().map { Self.filter("literal", $0) })
+        // The next start opens what these lead to. So none may become a link,
+        // nor a folder on the way: a cache that is missing could be made as one.
+        let opened = writable + added + temporary + worktrees.map(Self.real) + (perProject?.own ?? []).map(Self.real)
+        let links = Set(opened + opened.flatMap(Self.ancestors)).sorted().map { Self.filter("literal", $0) }
+            + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
+        rules += Self.rule("deny file-write-create", links.map { "(require-all (vnode-type SYMLINK) \($0))" })
 
         rules += [
             // A disk image could be put over a protected folder.
@@ -205,10 +216,14 @@ struct SandboxProfile: Equatable, Sendable {
         rules += rule("deny file-write*", others.map { filter("subpath", $0) })
         rules += rule("allow file-write*", others.map { filter("regex", "^\(escaped($0))/(HEAD\\.lock|logs(/HEAD(\\.lock)?)?)$") })
         if let own, own != git {
+            let info = git.appendingPath("info")
             rules += rule("deny file-write*", [
                 filter("regex", "\(root)/([^/]*HEAD|(shared)?index[^/]*|MERGE_[^/]*|AUTO_MERGE|SQUASH_MSG|COMMIT_EDITMSG|BISECT_[^/]*)$"),
-                filter("regex", "\(root)/info/(attributes|exclude|sparse-checkout|grafts)(\\.lock)?$"),
+                filter("regex", "\(root)/info/\(anyOf(["attributes", "exclude", "sparse-checkout", "grafts"]))(\\.lock)?$"),
             ])
+            // Nor moved away and back, or in if it is missing.
+            rules += rule("deny file-write-unlink", [filter("literal", info)])
+            if !FileManager.default.fileExists(atPath: info) { rules += rule("deny file-write-create", [filter("literal", info)]) }
         }
         return rules
     }

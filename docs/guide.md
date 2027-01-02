@@ -103,7 +103,7 @@ The agent and every command it starts run under `sandbox-exec`, with a list of r
 | **It can change** | its folder, the repository's commits and branches, its own files, the caches of package managers, temporary files |
 | **It can read** | everything else on your Mac, except what is in the next row |
 | **It can't read** | SSH keys, cloud sign-ins, `gh` and git sign-ins, what you type in other tabs, `.netrc`, `.npmrc`, browser data, mail and messages, shell history, the Keychain, other agents' sign-ins, the addresses and passwords of servers that agents left running, and Canopy's own files |
-| **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, Claude's notes and conversations of other projects, the `.git` file of any worktree, and what is checked out or staged in the repository's other worktrees |
+| **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, Claude's notes and conversations of other projects, the `.git` file of any worktree, and what is checked out or staged in the repository's other worktrees, if they were there when the session started |
 | **It can't do** | open or control other apps, see the clipboard, signal or inspect other programs, type into another tab, talk to Docker, Apple's containers, the iOS Simulator, tmux or your SSH agent, turn a folder without a repository into one, leave a job behind for macOS to start |
 
 In **Settings → Agents**, or for one project, you can add folders that agents may change, and files and folders they can't read.

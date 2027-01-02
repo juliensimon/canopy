@@ -321,6 +321,81 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// What may be changed is a name. An agent could put a link there, and the
+    /// next start would open what it leads to.
+    @Test(arguments: ["", "/memory"]) func aLinkAmongClaudesProjectsOpensNothing(_ part: String) async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            let claude = ground.home + "/.claude", documents = ground.home + "/Documents"
+            try fm.createDirectory(atPath: claude + "/projects", withIntermediateDirectories: true)
+            for (folder, notes) in [(ground.work, ground.home + "/repo"), (ground.home + "/repo", ground.home + "/repo")] {
+                let place = ClaudeSessionFinder.projectDirectory(for: part.isEmpty ? folder : notes, claudeFolder: claude) + part
+                let around = (place as NSString).deletingLastPathComponent
+                let first = try ground.save(state.sandboxProfile(for: session(.claude, in: folder)))
+                for attempt in ["ln -s '\(documents)' '\(place)'", "ln -s '\(documents)' l && mv l '\(place)'"] {
+                    let result = try await ground.run("mkdir -p '\(around)'; \(attempt)", in: first)
+                    #expect(!result.worked, "\(folder): \(attempt)")
+                    try? fm.removeItem(atPath: place)
+                }
+                try fm.createDirectory(atPath: around, withIntermediateDirectories: true)
+                try fm.createSymbolicLink(atPath: place, withDestinationPath: documents)
+                let next = try ground.save(state.sandboxProfile(for: session(.claude, in: folder)))
+                let opened = try await ground.run("echo a > ../Documents/planted", in: next)
+                #expect(!opened.worked, "\(folder)")
+                try fm.removeItem(atPath: place)
+            }
+        }
+    }
+
+    /// Everything that a start opens by where it leads. For each agent, with
+    /// what is missing missing: put a link there, and start again.
+    @Test(arguments: AgentKind.all) func noLinkOpensMoreAtTheNextStart(kind: AgentKind) async throws {
+        try await withState { state, ground in
+            let one = session(kind, in: ground.work), documents = ground.home + "/Documents"
+            try ground.write("mine", to: "Documents/a")
+            #expect(await state.prepareSandbox(for: one) == nil)
+            let first = state.sandboxProfile(for: one), file = try ground.save(first)
+            let inside = (first.writable + first.writablePrefixes + first.addOnly + first.worktrees).filter {
+                $0.hasPrefix(ground.home) && $0 != ground.work
+            }
+            #expect(inside.count > 1)
+            for path in inside {
+                // A file for a file: `~/.claude.json`.
+                let target = first.writablePrefixes.contains(path) ? documents + "/a" : documents
+                let loud = (path as NSString).deletingLastPathComponent + "/" + (path as NSString).lastPathComponent.uppercased()
+                _ = try await ground.run("mv '\(path)' moved; rm -rf '\(path)'; ln -s '\(target)' '\(path)'; ln -s '\(target)' '\(loud)'; ln -s '\(target)' l; mv -n l '\(path)'", in: file)
+                #expect((try? fm.destinationOfSymbolicLink(atPath: path)) == nil, "\(path)")
+            }
+            let next = state.sandboxProfile(for: one)
+            let result = try await ground.run("echo a > ../Documents/a; echo a > ../Documents/b; mkdir ../Documents/.git", in: ground.save(next))
+            #expect(ground.read("Documents/a") == "mine" && ground.read("Documents/b") == nil, "\(result.output)")
+            #expect(!fm.fileExists(atPath: documents + "/.git"))
+        }
+    }
+
+    /// The same for the session's own folder, if it is inside another one's.
+    @Test func aFolderThatBecameALinkIsNotOpened() async throws {
+        try await withState { state, ground in
+            let folder = ground.work + "/part", real = ground.home + "/Library/x"
+            for path in [folder, real] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
+            let saved = try JSONEncoder().encode(session(.codex, in: folder))
+            let before = try JSONDecoder().decode(SessionInfo.self, from: saved)
+            #expect(command(state.launchPlan(for: before)) != nil)
+            try fm.removeItem(atPath: folder)
+            try fm.createSymbolicLink(atPath: folder, withDestinationPath: real)
+            for backend in [SandboxBackend.canopy, .appleContainer] {
+                var session = before
+                session.sandboxBackend = backend
+                if backend == .appleContainer { session.agent = .claude }
+                guard case .refuse(let reason) = state.launchPlan(for: session) else { Issue.record("\(backend) starts"); continue }
+                #expect(reason.contains("Library/x"), "\(reason)")
+            }
+            // A link that was there when the folder was chosen is the person's.
+            let chosen = session(.codex, in: folder)
+            #expect(command(state.launchPlan(for: chosen)) != nil)
+        }
+    }
+
     /// The person's prompt asks git about the folder as soon as the agent ends.
     @Test(arguments: ["plain", "inside a repository"])
     func aFolderCannotBecomeARepository(_ place: String) async throws {
@@ -348,7 +423,11 @@ struct SandboxLaunchTests {
             let made = try await ground.run("git init -q --bare ../bare.git", in: nil)
             try #require(made.worked)
             let profile = try ground.save(state.sandboxProfile(for: session(.codex, in: ground.home + "/bare.git")))
-            for attempt in ["git config core.fsmonitor x", "echo a > hooks/post-checkout", "mv hooks h2"] {
+            for attempt in [
+                "git config core.fsmonitor x", "echo a > hooks/post-checkout", "mv hooks h2",
+                // Git looks here first.
+                "git --git-dir=.git init -q", "mkdir .git", "git init -q x && mv x/.git .git",
+            ] {
                 #expect(try await !ground.run("cd ../bare.git && \(attempt)", in: profile).worked, "\(attempt)")
             }
             #expect(try await ground.run("cd ../bare.git && git hash-object -w --stdin < /dev/null", in: profile).worked)

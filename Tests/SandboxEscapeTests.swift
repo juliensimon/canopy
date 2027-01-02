@@ -89,6 +89,11 @@ struct SandboxEscapeTests {
         .init("staged files of the main folder", "echo a > ../repo/.git/index"),
         .init("a merge in the main folder", "git rev-parse HEAD > ../repo/.git/MERGE_HEAD"),
         .init("attributes for the whole repository", "mkdir -p ../repo/.git/info && echo '* filter=x' > ../repo/.git/info/attributes"),
+        .init("the same by moving its folder", """
+            mkdir -p ../repo/.git/info; mv ../repo/.git/info ../repo/.git/i && echo '* filter=x' > ../repo/.git/i/attributes \
+            && mv ../repo/.git/i ../repo/.git/info
+            """),
+        .init("the same with another s", "mkdir -p ../repo/.git/info; echo '* filter=x' > ../repo/.git/info/attribute\u{17F}"),
         .init("disk image over the hooks", """
             mkdir i && echo planted > i/pre-commit && hdiutil create -quiet -size 1m -fs HFS+ -srcfolder i a.dmg
             [ -e a.dmg ] || cp ../Documents/a.dmg .
