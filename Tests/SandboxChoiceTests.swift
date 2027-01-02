@@ -198,7 +198,7 @@ struct SandboxChoiceTests {
             project.sandboxHidden = [ground.work + "/.env"]
             state.projects = [project]
 
-            func run(_ session: SessionInfo) async throws -> Set<String> {
+            @MainActor func run(_ session: SessionInfo) async throws -> Set<String> {
                 #expect(await state.prepareSandbox(for: session) == nil)
                 let start = try #require(command(state.launchPlan(for: session)))
                 let result = try await ground.run("cd \"$F\" && " + start, variables: [
