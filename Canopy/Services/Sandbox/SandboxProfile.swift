@@ -11,7 +11,8 @@ struct SandboxProfile: Equatable, Sendable {
     enum Network: Equatable, Sendable { case internet, thisMacOnly, none }
 
     /// The session's own folder, where it was when the person opened it. The
-    /// rules take this name as it is: who puts a link there opens nothing.
+    /// rules take this name as it is, and the repository's in it: who puts a
+    /// link there opens nothing.
     var folder: String?
     /// Files and folders, with everything in them, that may be changed.
     var writable: [String] = []
@@ -59,8 +60,11 @@ struct SandboxProfile: Equatable, Sendable {
     static func arguments(text: String) -> [String] { ["-D", "TTY=/dev/null", "-p", text] }
 
     var text: String {
-        let writable = [folder].compactMap { $0 } + writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
-        let git = gitFolder.map(Self.real)
+        func place(_ path: String) -> String {
+            folder.map { path == $0 || path.hasPrefix($0 + "/") } == true ? path : Self.real(path)
+        }
+        let writable = ([folder].compactMap { $0 } + writable).map(place), added = added.map(Self.real), temporary = temporary.map(Self.real)
+        let git = gitFolder.map(place)
         let addOnly = addOnly.map(Self.real)
         let protected = (protected + self.addOnly).flatMap(Self.places), hidden = hidden.flatMap(Self.places)
         let devices = ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"].map { Self.filter("literal", $0) }
@@ -80,7 +84,7 @@ struct SandboxProfile: Equatable, Sendable {
             "allow file-write*",
             writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
                 + devices + terminals)
-        if let git { rules += Self.gitRules(git, own: ownGitFolder.map(Self.real)) }
+        if let git { rules += Self.gitRules(git, own: ownGitFolder.map(place)) }
         for folder in worktrees.map({ Self.escaped(Self.real($0)) }) {
             let pointers = [Self.filter("regex", "^\(folder)/(.*/)?\\.git$")]
             rules += Self.rule("deny file-write*", pointers) + Self.rule("allow file-write-create", pointers)
@@ -90,12 +94,12 @@ struct SandboxProfile: Equatable, Sendable {
             // By name, not where they lead: an agent can put a link there, and
             // the next start would open what it leads to.
             let base = Self.real(perProject.folder)
-            func place(_ path: String) -> String { base + path.dropFirst(perProject.folder.count) }
-            let own = perProject.own.map(place), around = own.map { ($0 as NSString).deletingLastPathComponent }
+            func part(_ path: String) -> String { base + path.dropFirst(perProject.folder.count) }
+            let own = perProject.own.map(part), around = own.map { ($0 as NSString).deletingLastPathComponent }
             rules += Self.rule("deny file-write*", [Self.filter("regex", "^\(Self.escaped(base))/")])
             rules += Self.rule(
                 "allow file-write*",
-                own.map { Self.filter("subpath", $0) } + perProject.ownPrefixes.map { Self.filter("prefix", place($0)) })
+                own.map { Self.filter("subpath", $0) } + perProject.ownPrefixes.map { Self.filter("prefix", part($0)) })
             // The folder around a part, which can be missing.
             rules += Self.rule("allow file-write-create", around.map { Self.filter("literal", $0) })
         }

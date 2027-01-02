@@ -107,12 +107,12 @@ extension AppState {
     /// - Returns: why it can't start, in words for the user.
     func prepareContainer(for session: SessionInfo) -> String? {
         let files = sandboxFiles(of: session.id)
+        let place = session.realDirectory ?? session.workingDirectory
         if let reason = leadsElsewhere(session) { return reason }
         do {
             let mounts = try ContainerMounts(
-                folder: session.workingDirectory, repositories: extraMountPaths(for: session), environment: knownEnvironment,
+                folder: place, repositories: extraMountPaths(for: session), environment: knownEnvironment,
                 own: configDir.appendingPath("v2/container"), copies: files.folder).mounts
-            let place = SandboxBackend.realResolvedPath(session.workingDirectory)
             let run = SandboxBackend.containerRun(
                 disableAltScreen: settings.disableAltScreen, vmName: vm(for: session)?.name,
                 folder: place, mounts: mounts)
