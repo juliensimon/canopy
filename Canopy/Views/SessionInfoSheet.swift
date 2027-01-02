@@ -25,6 +25,10 @@ struct SessionInfoSheet: View {
                 // was running, so a tab could be less sandboxed than the user
                 // believed with no way to check.
                 infoRow("Sandbox", appState.currentSandbox(for: session).displayName)
+                if let folders = appState.terminalSessions[session.id]?.runningFolders {
+                    if !folders.writable.isEmpty { copiableRow("May also change", folders.writable.joined(separator: "\n")) }
+                    if !folders.hidden.isEmpty { copiableRow("Can't read", folders.hidden.joined(separator: "\n")) }
+                }
                 infoRow("\(session.agentName) flags", flagsDescription)
 
                 if let branch = session.branchName {

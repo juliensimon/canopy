@@ -1,5 +1,12 @@
 import Foundation
 
+/// What the person added to the sandbox: folders that agents may change, and
+/// files and folders that they may not even read.
+struct SandboxFolders: Equatable, Sendable {
+    var writable: [String] = []
+    var hidden: [String] = []
+}
+
 /// The places on a Mac that every sandboxed session is told about.
 enum SandboxRules {
     /// What package managers and compilers keep between builds. Folders that
@@ -57,19 +64,53 @@ enum SandboxRules {
 extension SandboxRules {
     /// What an agent in a folder may touch.
     static func profile(
-        agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String, in environment: AgentEnvironment
+        agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String,
+        added: SandboxFolders = SandboxFolders(), in environment: AgentEnvironment
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
         return SandboxProfile(
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
-            writablePrefixes: own.statePrefixes,
+            writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 },
-            hidden: secrets(home: environment.home) + [configDir] + others,
+            hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
             gitFolder: git.folder, ownGitFolder: git.own,
             reachableSockets: [folder, files.temporary])
     }
+
+    /// Why agents cannot be allowed to change a folder, in words for the person.
+    static func problem(withWritable path: String, configDir: String, in environment: AgentEnvironment) -> String? {
+        var isFolder: ObjCBool = false
+        guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else {
+            return "There is no folder “\(path)”."
+        }
+        let folder = SandboxBackend.realResolvedPath(path)
+        // A link can lead somewhere else tomorrow.
+        guard folder == path else { return "“\(path)” leads to “\(folder)”. Choose that folder itself." }
+        if SandboxBackend.isUnsafeContainerWorkingDirectory(folder, home: environment.home) {
+            return "“\(path)” is your home folder or above it, and agents could change everything there."
+        }
+        let own = Agents.all.map { $0.ownFiles(in: environment) }
+        let closed = secrets(home: environment.home) + [configDir] + own.flatMap { $0.protected + $0.credentials } + environment.executables.values
+        guard let found = closed.flatMap(SandboxProfile.places).first(where: { isInside($0, folder) || isInside(folder, $0) }) else { return nil }
+        return isInside(folder, found) ? "“\(path)” is a place that the sandbox protects."
+            : "“\(path)” holds “\(found)”, which the sandbox protects."
+    }
+
+    /// Why something cannot be hidden from agents.
+    /// - Parameter needed: what a certain agent does not work without.
+    static func problem(withHidden path: String, needed: [String] = [], in environment: AgentEnvironment) -> String? {
+        guard path.hasPrefix("/") else { return "There is no “\(path)”." }
+        let place = SandboxBackend.realResolvedPath(path)
+        if SandboxBackend.isUnsafeContainerWorkingDirectory(place, home: environment.home) {
+            return "“\(path)” is your home folder or above it, and agents can't work without the files there."
+        }
+        return needed.flatMap(SandboxProfile.places).first { isInside($0, place) }
+            .map { "“\(path)” is hidden from agents, but this one needs “\($0)”." }
+    }
+
+    private static func isInside(_ path: String, _ folder: String) -> Bool { path == folder || path.hasPrefix(folder + "/") }
 
     /// A status line or a hook is a program of the person's, and it can be
     /// anywhere among the agent's files. What the settings name counts as one,

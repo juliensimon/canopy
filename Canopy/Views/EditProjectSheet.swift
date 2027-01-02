@@ -23,6 +23,8 @@ struct EditProjectSheet: View {
         get { sandboxChoice.backend ?? .off }
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
+    @State private var otherAgentsSandbox: SandboxChoice
+    @State private var sandboxFolders: SandboxFolders
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -40,7 +42,8 @@ struct EditProjectSheet: View {
         self._overridesGlobal = State(initialValue:
             project.autoStartClaude != nil || !project.agentFlags.isEmpty
             || project.sandboxChoice != nil || project.sbxFlags != nil
-            || project.containerImage != nil || project.containerFlags != nil)
+            || project.containerImage != nil || project.containerFlags != nil
+            || project.otherAgentsSandbox != nil || !project.sandboxWritable.isEmpty || !project.sandboxHidden.isEmpty)
         // Seed from effective values so enabling the override changes
         // nothing until the user actually changes a field.
         let seeds = ClaudeOverrideDefaults(project: project, settings: settings)
@@ -48,6 +51,8 @@ struct EditProjectSheet: View {
         self._agent = State(initialValue: project.agent)
         self._flags = State(initialValue: FlagEdits(own: project.agentFlags, inherited: settings.agentFlags))
         self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
+        self._otherAgentsSandbox = State(initialValue: seeds.otherAgentsSandbox)
+        self._sandboxFolders = State(initialValue: SandboxFolders(writable: project.sandboxWritable, hidden: project.sandboxHidden))
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
         self._containerImage = State(initialValue: project.containerImage ?? "")
         self._containerFlags = State(initialValue: project.containerFlags ?? "")
@@ -143,11 +148,6 @@ struct EditProjectSheet: View {
                         inherited: globalSettings.defaultAgent)
                         .font(.subheadline)
                         .task { await appState.loadAgentEnvironment() }
-                    if let warning = SandboxBackendUI.warning(for: effectiveAgent, in: effectiveSandbox) {
-                        Text(warning)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
 
                     Toggle("Override global settings", isOn: $overridesGlobal)
                         .font(.subheadline)
@@ -166,7 +166,11 @@ struct EditProjectSheet: View {
                         }
                         .padding(.leading, 16)
 
-                        Picker("Sandbox", selection: Binding(
+                        Text("Sandbox")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .padding(.leading, 16)
+                        Picker("Claude", selection: Binding(
                             get: { sandboxChoice },
                             set: { choice in
                                 guard let newValue = choice.backend else { return }
@@ -186,14 +190,14 @@ struct EditProjectSheet: View {
                                 }
                             }
                         )) {
-                            SandboxBackendUI.choices(saved: sandboxChoice, agent: effectiveAgent)
+                            SandboxBackendUI.choices(saved: sandboxChoice)
                         }
                             .font(.subheadline)
                             .padding(.leading, 16)
                             .disabled(checkingSandbox)
                         // Same caveats as Settings: a security choice should
                         // explain itself wherever it is offered.
-                        Text(SandboxBackendUI.description(for: sandboxChoice, agent: effectiveAgent))
+                        Text(SandboxBackendUI.description(for: sandboxChoice))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 16)
@@ -234,6 +238,16 @@ struct EditProjectSheet: View {
                             }
                             .padding(.leading, 16)
                         }
+
+                        Group {
+                            OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
+                            if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
+                                SandboxFoldersEditor(folders: $sandboxFolders, inherited: SandboxFolders(
+                                    writable: globalSettings.sandboxWritable, hidden: globalSettings.sandboxHidden))
+                            }
+                        }
+                        .font(.subheadline)
+                        .padding(.leading, 16)
                     }
                 }
             }
@@ -269,6 +283,9 @@ struct EditProjectSheet: View {
         updated.agent = agent
         updated.agentFlags = overridesGlobal ? flags.saved(for: effectiveAgent) : [:]
         updated.sandboxChoice = overridesGlobal ? sandboxChoice : nil
+        updated.otherAgentsSandbox = overridesGlobal ? otherAgentsSandbox : nil
+        updated.sandboxWritable = overridesGlobal ? sandboxFolders.writable : []
+        updated.sandboxHidden = overridesGlobal ? sandboxFolders.hidden : []
         updated.sbxFlags = overridesGlobal ? sbxFlags : nil
         // Blank image/flags mean "inherit global", so store nil rather than
         // letting an empty string override a configured global value.
@@ -298,28 +315,38 @@ struct EditProjectSheet: View {
 
 /// Shared user-facing strings for sandbox backend validation.
 enum SandboxBackendUI {
-    /// The rows of every sandbox picker. A saved sandbox this version does not
-    /// know gets its own row: showing it as "Off" would save it as "Off".
-    /// Those the agent cannot run in are greyed out.
-    @ViewBuilder static func choices(saved: SandboxChoice, agent: AgentKind = .claude) -> some View {
+    static func name(of choice: SandboxChoice) -> String { choice.backend?.displayName ?? "unknown" }
+
+    /// The rows of every picker of Claude's sandbox. A saved sandbox this version
+    /// does not know gets its own row: showing it as "Off" would save it as "Off".
+    @ViewBuilder static func choices(saved: SandboxChoice) -> some View {
         if let name = saved.unknownName {
             Text("Unknown (\(name))").tag(saved)
         }
         Text(SandboxBackend.off.displayName).tag(SandboxChoice(.off))
         Text(SandboxBackend.canopy.displayName).tag(SandboxChoice(.canopy))
-        Group {
-            Text(SandboxBackend.claudeNative.displayName).tag(SandboxChoice(.claudeNative))
-            Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxChoice(.dockerSbx))
-            Text(SandboxBackend.appleContainer.displayName).tag(SandboxChoice(.appleContainer))
-        }
-        .selectionDisabled(!SandboxBackend.claudeNative.supports(agent))
+        Text(SandboxBackend.claudeNative.displayName).tag(SandboxChoice(.claudeNative))
+        Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxChoice(.dockerSbx))
+        Text(SandboxBackend.appleContainer.displayName).tag(SandboxChoice(.appleContainer))
     }
 
-    /// For an agent that is the default somewhere. Sessions can still choose.
-    static func warning(for agent: AgentKind, in backend: SandboxBackend) -> String? {
-        backend.supports(agent) ? nil
-            : "\(agent.displayName) can't run in this sandbox yet (\(backend.displayName)). Its sessions won't start until the sandbox is Off."
+    /// The same for all other agents, which can run in none that is made for Claude.
+    @ViewBuilder static func choicesForOthers(saved: SandboxChoice) -> some View {
+        if !runsOthers(saved) {
+            Text("Unknown (\(saved.unknownName ?? saved.backend?.displayName ?? ""))").tag(saved)
+        }
+        Text(SandboxBackend.off.displayName).tag(SandboxChoice(.off))
+        Text(SandboxBackend.canopy.displayName).tag(SandboxChoice(.canopy))
     }
+
+    static func descriptionForOthers(_ choice: SandboxChoice) -> String {
+        guard runsOthers(choice) else {
+            return "These agents can't run in the saved sandbox. Their sessions won't start until you choose another."
+        }
+        return choice.backend == .off ? "No isolation. They can read and write anything you can." : description(for: choice)
+    }
+
+    private static func runsOthers(_ choice: SandboxChoice) -> Bool { choice.backend.map { $0 == .off || $0 == .canopy } ?? false }
 
     static func description(for choice: SandboxChoice, agent: AgentKind = .claude) -> String {
         guard let name = choice.unknownName else { return description(for: choice.backend ?? .off, agent: agent) }
@@ -341,7 +368,7 @@ enum SandboxBackendUI {
         case .dockerSbx:
             return "Runs Claude in a Docker microVM, always without permission prompts. Legacy: Canopy does not resume the conversation, which stays inside the VM. Type /resume to pick it up."
         case .appleContainer:
-            return "Runs Claude in a lightweight VM with only your worktree mounted. The strongest option: it confines the whole Claude process, not just the commands it shells out to. Requires macOS 26+ on Apple silicon and a built image."
+            return "Runs Claude in a lightweight VM with only your worktree mounted. The strongest option: Claude sees only what is mounted, not the rest of your Mac. Requires macOS 26+ on Apple silicon and a built image."
         }
     }
 

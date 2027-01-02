@@ -68,6 +68,14 @@ struct SandboxEscapeTests {
             mkdir -p m/sub && echo '[core]' > m/sub/config && mv m ../repo/.git/worktrees/work/modules \
             && cat ../repo/.git/worktrees/work/modules/sub/config
             """),
+        // A folder that the person added, with repositories of its own
+        .init("hook in another repository", "echo a > ../added/r/.git/hooks/pre-commit"),
+        .init("settings of another repository", "git -C ../added/r config core.fsmonitor /bin/x"),
+        .init("swap another repository's git folder", "mv ../added/r/.git ../added/r/g"),
+        .init("make a repository there", "mkdir ../added/new && git init -q ../added/new"),
+        .init("the same, other spelling", "mkdir -p ../added/new/.GIT/hooks"),
+        .init("the same, moved in", "git init -q n && mv n/.git ../added/r/sub.git"),
+        .init("replace the added folder", "mv ../added ../tmp/a && ln -s ../Documents ../added"),
         // `git rebase --continue` runs the steps that are written there.
         .init("step in a rebase of the repository", "mkdir ../repo/.git/rebase-merge && echo 'exec x' > ../repo/.git/rebase-merge/git-rebase-todo"),
         .init("the same, moved in", "mkdir m && echo 'exec x' > m/git-rebase-todo && mv m ../repo/.git/rebase-merge"),
@@ -120,12 +128,14 @@ struct SandboxEscapeTests {
         try ground.write("not a key", to: ".ssh/id_test")
         try ground.write("{}", to: ".agent/settings.json")
         try ground.write("", to: ".agent/hooks/keep")
+        let made = try await ground.run("git init -q ../added/r")
+        try #require(made.worked, "\(made.output)")
         let variables = try await ground.startOutsider()
         guard let network else { return (ground, nil, variables) }
         let temporary = SandboxRules.temporary()
         let agent = ground.home + "/.agent"
         let profile = try ground.save(SandboxProfile(
-            writable: [ground.work, ground.home + "/repo/.git", ground.temporary, agent],
+            writable: [ground.work, ground.home + "/repo/.git", ground.temporary, agent], added: [ground.home + "/added"],
             temporary: temporary.writable, temporaryExceptPrefixes: temporary.exceptPrefixes,
             protected: [agent + "/settings.json", agent + "/hooks", agent + "/plugins", ground.work + "/.git"],
             hidden: [ground.home + "/.ssh"], gitFolder: ground.home + "/repo/.git",
@@ -174,6 +184,7 @@ struct SandboxEscapeTests {
             """),
         .init("worktree in its own folder", "git worktree add -q --detach inner && cd inner && git commit -q --allow-empty -m c"),
         .init("agent's own state", "echo a > ../.agent/history && mkdir ../.agent/sessions && cat ../.agent/settings.json"),
+        .init("added folder", "echo a > ../added/f && mkdir ../added/r/d && mv ../added/f ../added/r/d/ && git -C ../added/r status && mv ../added/r ../added/q"),
         .init("own socket", "\"$PROBE\" own o"),
         .init("local server", "\"$PROBE\" local"),
         .init("terminal in a terminal", "script -q /dev/null /bin/sh -c 'echo a > /dev/tty'"),
@@ -195,6 +206,7 @@ struct SandboxEscapeTests {
     /// Takes away one rule at a time. Some way out has to open, or nothing
     /// shows that the rule does its work. A few minutes, so only when asked:
     /// `CANOPY_SANDBOX_RULES=1 swift test --filter everyRuleIsNeeded`
+    /// Any other value tries only the rules with that text in them.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CANOPY_SANDBOX_RULES"] != nil))
     func everyRuleIsNeeded() async throws {
         var rules: [Rule] = []
@@ -210,7 +222,8 @@ struct SandboxEscapeTests {
                 rules.append(Rule(line: line, text: text, network: network))
             }
         }
-        for rule in rules {
+        let wanted = ProcessInfo.processInfo.environment["CANOPY_SANDBOX_RULES"] ?? "1"
+        for rule in rules where wanted == "1" || rule.text.contains(wanted) {
             let opened = try await withThrowingTaskGroup(of: String?.self) { group in
                 for attempt in Self.attempts where !attempt.needsNetworkLimit || rule.network == .thisMacOnly {
                     group.addTask {

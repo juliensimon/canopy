@@ -14,6 +14,9 @@ struct SandboxProfile: Equatable, Sendable {
     var writable: [String] = []
     /// `~/.claude.json` here also covers its lock and its backups.
     var writablePrefixes: [String] = []
+    /// Folders that the person added. Not the repositories in them, where
+    /// settings and hooks are programs that run outside later.
+    var added: [String] = []
     /// Folders shared with programs outside. Weaker than `writable`.
     var temporary: [String] = []
     var temporaryExceptPrefixes: [String] = []
@@ -37,7 +40,7 @@ struct SandboxProfile: Equatable, Sendable {
     static func arguments(profile path: String) -> [String] { ["-D", "TTY=/dev/null", "-f", path] }
 
     var text: String {
-        let writable = writable.map(Self.real), temporary = temporary.map(Self.real)
+        let writable = writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
         let git = gitFolder.map(Self.real)
         let protected = protected.flatMap(Self.places), hidden = hidden.flatMap(Self.places)
         let devices = ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"].map { Self.filter("literal", $0) }
@@ -47,6 +50,9 @@ struct SandboxProfile: Equatable, Sendable {
         var rules = ["(version 1)", "(allow default)", "(deny file-write*)"]
         rules += Self.rule("allow file-write*", temporary.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-write*", temporaryExceptPrefixes.map { Self.filter("prefix", Self.real($0)) })
+        // Before the session's own folders, which can be inside one of these.
+        rules += Self.rule("allow file-write*", added.map { Self.filter("subpath", $0) })
+        rules += Self.rule("deny file-write*", added.map { Self.filter("regex", "^\(Self.escaped($0))/(.*/)?[^/]*\\.git(/|$)") })
         rules += Self.rule(
             "allow file-write*",
             writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
@@ -58,8 +64,8 @@ struct SandboxProfile: Equatable, Sendable {
         // A rule names a path. Moving a folder around it, and putting another in
         // its place, would get past it.
         let fixed = Set((protected + hidden + [git].compactMap { $0 }).flatMap(Self.ancestors))
-            .filter { folder in writable.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
-        rules += Self.rule("deny file-write-unlink", fixed.union(writable).sorted().map { Self.filter("literal", $0) })
+            .filter { folder in (writable + added).contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+        rules += Self.rule("deny file-write-unlink", fixed.union(writable + added).sorted().map { Self.filter("literal", $0) })
         // The same for one that is missing, which could be moved in ready-made.
         rules += Self.rule(
             "deny file-write-create",
@@ -164,7 +170,7 @@ struct SandboxProfile: Equatable, Sendable {
     }
 
     /// The path, and where it leads if it is a link: neither may be replaced.
-    private static func places(_ path: String) -> [String] {
+    static func places(_ path: String) -> [String] {
         let parent = (path as NSString).deletingLastPathComponent
         let link = (real(parent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
         let target = real(path)

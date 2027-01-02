@@ -13,7 +13,35 @@ extension AppState {
         guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
         return SandboxRules.profile(
             agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
-            configDir: configDir, in: knownEnvironment)
+            configDir: configDir, added: sandboxFolders(for: session), in: knownEnvironment)
+    }
+
+    /// What the person added to the sandbox. A folder that is not there, such as
+    /// one on another disk, is left out: made later, it could be a link.
+    func sandboxFolders(for session: SessionInfo) -> SandboxFolders {
+        let saved = savedFolders(for: session)
+        return SandboxFolders(
+            writable: saved.writable.filter { SandboxRules.problem(withWritable: $0, configDir: configDir, in: knownEnvironment) == nil },
+            hidden: saved.hidden)
+    }
+
+    private func savedFolders(for session: SessionInfo) -> SandboxFolders {
+        let project = projects.first { $0.id == session.projectId }
+        return SandboxFolders(
+            writable: settings.sandboxWritable + (project?.sandboxWritable ?? []),
+            hidden: settings.sandboxHidden + (project?.sandboxHidden ?? []))
+    }
+
+    /// They were fine when they were chosen. A link can have taken the place of
+    /// one since, or the file was edited by hand.
+    private func problemWithFolders(of session: SessionInfo, _ agent: any AgentAdapter) -> String? {
+        let saved = savedFolders(for: session)
+        let needed = [session.workingDirectory] + agent.ownFiles(in: knownEnvironment).state
+            + [knownEnvironment.executables[agent.kind]].compactMap { $0 }
+        let problem = saved.writable.lazy.filter(FileManager.default.fileExists(atPath:))
+            .compactMap { SandboxRules.problem(withWritable: $0, configDir: self.configDir, in: self.knownEnvironment) }.first
+            ?? saved.hidden.lazy.compactMap { SandboxRules.problem(withHidden: $0, needed: needed, in: self.knownEnvironment) }.first
+        return problem.map { "The sandbox can't be set up with the folders in your settings. \($0) Change them in the project's settings or in Canopy's, then try again." }
     }
 
     /// The agent's settings may be elsewhere then, and would not be protected.
@@ -32,6 +60,7 @@ extension AppState {
         if knownEnvironment.executables[agent.kind] == nil, knownEnvironment.shellOnly.contains(agent.kind) {
             return .refuse("\(agent.displayName) is only an alias or a function in your shell, and the sandbox can start only programs. Install it, or turn the sandbox off.")
         }
+        if let problem = problemWithFolders(of: session, agent) { return .refuse(problem) }
         let repository = SandboxRules.git(of: folder).folder.map { ($0 as NSString).deletingLastPathComponent }
         let folders = [SandboxBackend.realResolvedPath(folder)] + [repository].compactMap { $0 }
         return agent.confinement(

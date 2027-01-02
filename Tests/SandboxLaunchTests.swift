@@ -13,6 +13,7 @@ struct SandboxLaunchTests {
         let ground = try SandboxGround()
         let state = AppState(configDir: ground.home + "/.config/canopy")
         state.settings.sandboxBackend = .canopy
+        state.settings.otherAgentsSandbox = SandboxChoice(.canopy)
         state.agentEnvironment = AgentEnvironment(
             home: ground.home, executables: Dictionary(uniqueKeysWithValues: AgentKind.all.map { ($0, "/usr/bin/true") }))
         defer { state.stopAllSessions() }
@@ -95,6 +96,7 @@ struct SandboxLaunchTests {
     @Test func offIsUnchanged() async throws {
         try await withState { state, ground in
             state.settings.sandboxBackend = .off
+            state.settings.otherAgentsSandbox = SandboxChoice(.off)
             #expect(command(state.launchPlan(for: session(.vibe, in: ground.work, flags: "")))?.hasPrefix("vibe --session-id") == true)
             #expect(command(state.launchPlan(for: session(.claude, in: ground.work, flags: "")))?.hasPrefix("claude --session-id") == true)
         }
@@ -121,6 +123,7 @@ struct SandboxLaunchTests {
             let reason = reason(state.launchPlan(for: session(kind, in: ground.work, flags: "--a " + flags)))
             #expect(reason.contains("flags"), "\(reason)")
             state.settings.sandboxBackend = .off
+            state.settings.otherAgentsSandbox = SandboxChoice(.off)
             #expect(command(state.launchPlan(for: session(kind, in: ground.work, flags: flags))) != nil)
         }
     }

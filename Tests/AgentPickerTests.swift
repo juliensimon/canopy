@@ -111,7 +111,10 @@ import Testing
         var options = SessionOptions(project: project, settings: settings)
         func problem() -> String? { options.problem(project: project, settings: settings, environment: all) }
         #expect(problem() == nil)
+        // The project's setting is for Claude. Codex has its own.
         options.choose(.codex)
+        #expect(problem() == nil)
+        options.sandbox = sandbox
         let text = try #require(problem())
         #expect(text.contains("Codex") && text.contains(sandbox.displayName))
         options.sandbox = .off

@@ -206,6 +206,7 @@ struct RealAgentTests {
             state.claudeToken = MemoryStore(token)
             state.settings.agentFlags = [kind.rawValue: setup.flags]
             state.settings.sandboxBackend = Self.isSandboxed ? .canopy : .off
+            state.settings.otherAgentsSandbox = SandboxChoice(Self.isSandboxed ? .canopy : .off)
             state.loadSessions()
             return state
         }

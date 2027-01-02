@@ -32,6 +32,8 @@ final class TerminalSession: ObservableObject {
     @Published var claudeTokenNeeded = false
     /// The sandbox this tab was started in. Nil until then.
     var runningSandbox: SandboxBackend?
+    /// What the person added to Canopy's sandbox, as it was then.
+    var runningFolders: SandboxFolders?
     /// What the shell is given. Replaced in tests, which would otherwise type
     /// into the user's own shell history.
     lazy var environment: () -> [String] = { [weak self] in self?.buildEnvironment() ?? [] }

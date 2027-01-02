@@ -99,6 +99,7 @@ extension AppState {
             if let assignedId { assignConversationId(assignedId, to: id) }
             let backend = sandboxBackend(for: session)
             terminal.runningSandbox = backend
+            terminal.runningFolders = backend == .canopy ? sandboxFolders(for: session) : nil
             terminal.vm = vm(for: session)
             _ = terminal.start(frame: newTerminalFrame)
             // A daemon that stopped after the project was configured (e.g. a
@@ -157,14 +158,15 @@ extension AppState {
             return .refuse("This version of Canopy can't run the saved sandbox (\(name)). \(fix)")
         }
         if let reason = missingFolder(session) { return .refuse(reason) }
-        if session.projectId != nil, session.sandboxChoice == nil,
+        // Also with a sandbox of its own: the project may hide files from it.
+        if session.projectId != nil, session.sandboxChoice == nil || session.sandboxBackend == .canopy,
            !projects.contains(where: { $0.id == session.projectId }) {
             return .refuse("This tab's project is no longer in Canopy, so its sandbox setting is gone. Add the project again and open the folder from there.")
         }
 
         let backend = sandboxBackend(for: session)
         guard backend.supports(agent.kind) else {
-            return .refuse("\(agent.displayName) can't run in this sandbox yet (\(backend.displayName)). Only Claude can. Open the folder again with the sandbox off, or with Claude.")
+            return .refuse("\(agent.displayName) can't run in this sandbox (\(backend.displayName)). Only Claude can. Open the folder again with Canopy's sandbox, or with Claude.")
         }
         if backend == .appleContainer,
            SandboxBackend.isUnsafeContainerWorkingDirectory(session.workingDirectory) {
@@ -243,8 +245,7 @@ extension AppState {
     /// it. Falling through to the next one could mean "Off".
     func sandboxChoice(for session: SessionInfo) -> SandboxChoice {
         session.sandboxChoice
-            ?? projects.first { $0.id == session.projectId }?.sandboxChoice
-            ?? settings.sandboxChoice
+            ?? settings.sandboxChoice(for: session.agent, in: projects.first { $0.id == session.projectId })
     }
 
     /// The same as a backend, "Off" when it is unknown. Only for building and

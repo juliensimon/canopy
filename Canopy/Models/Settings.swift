@@ -365,7 +365,8 @@ struct CanopySettings: SavedValue {
     /// Whether to check GitHub for a newer Canopy release on launch (rate-limited to once per day).
     var checkForUpdatesOnLaunch: Bool
 
-    /// Which sandbox backend (if any) Claude Code sessions run inside.
+    /// Which sandbox backend (if any) Claude Code sessions run inside. Saved
+    /// under the name it had when there was only Claude.
     var sandboxChoice: SandboxChoice
 
     var sandboxBackend: SandboxBackend {
@@ -375,6 +376,13 @@ struct CanopySettings: SavedValue {
 
     /// Set when the saved sandbox is not one this version can run.
     var unknownSandbox: String? { sandboxChoice.unknownName }
+
+    /// The sandbox of all agents but Claude.
+    var otherAgentsSandbox = SandboxChoice(.canopy)
+
+    /// More that agents in Canopy's sandbox may change, and may not even read.
+    var sandboxWritable: [String] = []
+    var sandboxHidden: [String] = []
 
     /// Additional flags passed to `sbx run` (e.g. "--memory 8g").
     var sbxFlags: String
@@ -436,6 +444,7 @@ struct CanopySettings: SavedValue {
         case autoStartClaude, defaultAgent, agentFlags, confirmBeforeClosing, idePath, terminalPath
         case notifyOnFinish, notifyOnNeedsInput, disableAltScreen, checkForUpdatesOnLaunch
         case sandboxChoice = "sandboxBackend"
+        case otherAgentsSandbox, sandboxWritable, sandboxHidden
         case sbxFlags, containerImage, containerFlags, ghPath, sbxPath, containerPath
     }
 
@@ -453,14 +462,15 @@ struct CanopySettings: SavedValue {
     static var afterLosingEverything: CanopySettings {
         var settings = CanopySettings()
         settings.sandboxChoice = .unreadable
+        settings.otherAgentsSandbox = .unreadable
         return settings
     }
 
     /// The lost save may be the one that turned the sandbox on.
     var asBackup: CanopySettings {
-        guard sandboxBackend == .off else { return self }
         var settings = self
-        settings.sandboxChoice = .unreadable
+        if sandboxBackend == .off { settings.sandboxChoice = .unreadable }
+        if otherAgentsSandbox.backend == .off { settings.otherAgentsSandbox = .unreadable }
         return settings
     }
 
@@ -509,7 +519,26 @@ struct CanopySettings: SavedValue {
                 lost += 1
             }
         }
+        if let choice: SandboxChoice = read(.otherAgentsSandbox) {
+            otherAgentsSandbox = choice
+            if choice == .unreadable { lost += 1 }
+        }
+        sandboxWritable = read(.sandboxWritable) ?? []
+        let lostBefore = lost
+        sandboxHidden = read(.sandboxHidden) ?? []
+        if lost > lostBefore {
+            // Agents could read what was hidden from them.
+            if sandboxBackend == .canopy { sandboxChoice = .unreadable }
+            if otherAgentsSandbox.backend == .canopy { otherAgentsSandbox = .unreadable }
+        }
         lostPieces = lost
+    }
+
+    /// The sandbox of an agent's tabs that have no choice of their own.
+    func sandboxChoice(for agent: AgentKind, in project: Project?) -> SandboxChoice {
+        agent == .claude
+            ? project?.sandboxChoice ?? sandboxChoice
+            : project?.otherAgentsSandbox ?? otherAgentsSandbox
     }
 
     /// The full command sent to the terminal when auto-starting.

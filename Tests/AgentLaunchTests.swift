@@ -16,6 +16,7 @@ struct AgentLaunchTests {
         try fm.createDirectory(atPath: dir + "/work", withIntermediateDirectories: true)
         defer { try? fm.removeItem(atPath: dir) }
         let state = AppState(configDir: dir + "/config")
+        state.settings.otherAgentsSandbox = SandboxChoice(.off)
         state.agentEnvironment = AgentEnvironment(
             home: dir, executables: Dictionary(uniqueKeysWithValues: AgentKind.all.map { ($0, "/usr/bin/true") }))
         defer { state.stopAllSessions() }

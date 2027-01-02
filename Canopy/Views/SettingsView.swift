@@ -20,6 +20,8 @@ struct SettingsView: View {
         get { sandboxChoice.backend ?? .off }
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
+    @State private var otherAgentsSandbox: SandboxChoice
+    @State private var sandboxFolders: SandboxFolders
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -47,6 +49,8 @@ struct SettingsView: View {
         self._disableAltScreen = State(initialValue: settings.disableAltScreen)
         self._checkForUpdatesOnLaunch = State(initialValue: settings.checkForUpdatesOnLaunch)
         self._sandboxChoice = State(initialValue: settings.sandboxChoice)
+        self._otherAgentsSandbox = State(initialValue: settings.otherAgentsSandbox)
+        self._sandboxFolders = State(initialValue: SandboxFolders(writable: settings.sandboxWritable, hidden: settings.sandboxHidden))
         self._sbxFlags = State(initialValue: settings.sbxFlags)
         self._containerImage = State(initialValue: settings.containerImage)
         self._containerFlags = State(initialValue: settings.containerFlags)
@@ -76,7 +80,7 @@ struct SettingsView: View {
                     // Sandbox section
                     GroupBox {
                         VStack(alignment: .leading, spacing: 12) {
-                            Picker("Sandbox", selection: Binding(
+                            Picker("Claude", selection: Binding(
                                 get: { sandboxChoice },
                                 set: { choice in
                                     guard let newValue = choice.backend else { return }
@@ -95,11 +99,6 @@ struct SettingsView: View {
                             Text(SandboxBackendUI.description(for: sandboxChoice))
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
-                            if let warning = SandboxBackendUI.warning(for: defaultAgent, in: sandboxBackend) {
-                                Text(warning)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                            }
 
                             HStack(spacing: 4) {
                                 Text("Claude starts with:")
@@ -205,6 +204,13 @@ struct SettingsView: View {
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
                                 }
+                            }
+
+                            Divider()
+                            OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
+                            if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
+                                Divider()
+                                SandboxFoldersEditor(folders: $sandboxFolders)
                             }
                         }
                         .padding(4)
@@ -552,6 +558,9 @@ struct SettingsView: View {
         settings.disableAltScreen = disableAltScreen
         settings.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
         settings.sandboxChoice = sandboxChoice
+        settings.otherAgentsSandbox = otherAgentsSandbox
+        settings.sandboxWritable = sandboxFolders.writable
+        settings.sandboxHidden = sandboxFolders.hidden
         settings.sbxFlags = sbxFlags
         settings.containerImage = containerImage
         settings.containerFlags = containerFlags

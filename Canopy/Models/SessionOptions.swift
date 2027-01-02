@@ -84,14 +84,14 @@ struct SessionOptions: Equatable {
     }
 
     func effectiveSandbox(project: Project?, settings: CanopySettings) -> SandboxBackend {
-        sandbox ?? (project?.sandboxChoice ?? settings.sandboxChoice).backend ?? .off
+        sandbox ?? settings.sandboxChoice(for: agent, in: project).backend ?? .off
     }
 
     /// Why a session with these choices would not start.
     func problem(project: Project?, settings: CanopySettings, environment: AgentEnvironment?) -> String? {
         let backend = effectiveSandbox(project: project, settings: settings)
         guard backend.supports(agent) else {
-            return "\(agent.displayName) can't run in this sandbox yet (\(backend.displayName)). Choose Off to run it without one, or choose Claude."
+            return "\(agent.displayName) can't run in this sandbox (\(backend.displayName)). Choose Canopy's sandbox, or choose Claude."
         }
         switch AgentChoice.all(in: environment, sandbox: backend, saved: agent).first(where: { $0.kind == agent })?.state {
         case .missing: return "\(agent.displayName) is not installed."
