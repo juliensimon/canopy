@@ -83,7 +83,7 @@ struct SandboxProfile: Equatable, Sendable {
         // Before the session's own folders, which can be inside one of these.
         rules += Self.rule("allow file-write*", added.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-write*", added.map { Self.filter("regex", "^\(Self.escaped($0))/(.*/)?[^/]*\\.git(/|$)") })
-        let repositories = (addedRepositories ?? []).map(Self.real)
+        let repositories = (addedRepositories ?? []).flatMap(Self.places)
         rules += Self.rule("deny file-write*", repositories.map { Self.filter("subpath", $0) })
         if addedRepositories == nil {
             rules += Self.rule("deny file-write-unlink", added.map { "(require-all (vnode-type DIRECTORY) \(Self.filter("subpath", $0)))" })

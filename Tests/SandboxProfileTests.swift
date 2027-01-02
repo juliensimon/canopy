@@ -219,14 +219,15 @@ struct SandboxProfileTests {
         let ground = try SandboxGround()
         let made = try await ground.run("""
             mkdir -p ../shared/deep/er ../shared/plain/sub && git init -q ../shared/one && git init -q ../shared/deep/er/two && git init -q --bare ../shared/deep/three.git \
-            && git init -q --bare ../shared/four && echo 'gitdir: x' > ../shared/plain/.git
+            && git init -q --bare ../shared/four && echo 'gitdir: x' > ../shared/plain/.git \
+            && mkdir ../shared/linked && ln -s ../../Documents ../shared/linked/.git
             """)
         try #require(made.worked, "\(made.output)")
         let shared = ground.home + "/shared", found = SandboxRules.repositories(in: [shared])
-        #expect(found.map(Set.init) == Set(["one/.git", "deep/er/two/.git", "deep/three.git", "four", "plain/.git"].map { shared + "/" + $0 }))
+        #expect(found.map(Set.init) == Set(["one/.git", "deep/er/two/.git", "deep/three.git", "four", "plain/.git", "linked/.git"].map { shared + "/" + $0 }))
         let profile = try ground.save(SandboxProfile(writable: [ground.work], added: [shared], addedRepositories: found))
         #expect(try await !ground.run("echo >> ../shared/four/config", in: profile).worked)
-        for (number, path) in ["one", "deep", "deep/er", "deep/er/two", "deep/three.git", "four", "plain"].enumerated() {
+        for (number, path) in ["one", "deep", "deep/er", "deep/er/two", "deep/three.git", "four", "plain", "linked"].enumerated() {
             let result = try await ground.run("mv ../shared/\(path) m\(number) || mv ../shared/\(path) ../shared/n\(number)", in: profile)
             #expect(!result.worked, "\(path)")
         }
