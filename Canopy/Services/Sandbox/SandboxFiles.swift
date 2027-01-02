@@ -9,6 +9,8 @@ struct SandboxFiles: Equatable, Sendable {
     let temporary: String
 
     var profile: String { folder.appendingPath("profile.sb") }
+    /// Not a file: a pipe, and only while the tab is open.
+    var token: String { folder.appendingPath("token") }
 
     init(id: UUID, in root: String) {
         let name = id.uuidString.lowercased()

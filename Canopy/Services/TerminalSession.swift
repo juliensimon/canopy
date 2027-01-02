@@ -28,6 +28,8 @@ final class TerminalSession: ObservableObject {
     var hasCompletedSetup = false
     /// Why this tab started nothing, in words for the user.
     @Published var launchRefusal: String?
+    /// It would start with a token for Claude, which the person has to get.
+    @Published var claudeTokenNeeded = false
     /// The sandbox this tab was started in. Nil until then.
     var runningSandbox: SandboxBackend?
     /// What the shell is given. Replaced in tests, which would otherwise type

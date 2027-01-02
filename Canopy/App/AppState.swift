@@ -138,6 +138,11 @@ final class AppState: ObservableObject {
     }
     var isSandboxProven = false
 
+    /// A sign-in for Claude in Canopy's sandbox, which closes the Keychain. One
+    /// for each folder of settings, so that a test never finds the person's.
+    var secretPipes: [UUID: SecretPipe] = [:]
+    lazy var claudeToken: any SecretStore = KeychainItem(service: "Canopy: Claude in the sandbox", account: configDir)
+
     static var defaultConfigDir: String {
         (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
     }
@@ -698,6 +703,7 @@ final class AppState: ObservableObject {
     func stopAllSessions() {
         for session in terminalSessions.values { session.stop() }
         for session in splitTerminalSessions.values { session.stop() }
+        for id in secretPipes.keys { closePipe(of: id) }
     }
 
     // MARK: - Update Checking

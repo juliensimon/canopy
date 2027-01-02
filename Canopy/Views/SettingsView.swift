@@ -116,6 +116,10 @@ struct SettingsView: View {
                                     .foregroundStyle(.red)
                             }
 
+                            if sandboxBackend == .canopy {
+                                ClaudeTokenSetting()
+                            }
+
                             if sandboxBackend == .dockerSbx {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("Sandbox flags")

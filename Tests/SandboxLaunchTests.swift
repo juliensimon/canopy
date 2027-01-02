@@ -54,8 +54,8 @@ struct SandboxLaunchTests {
             let own = switch kind {
             case .claude: #"CLAUDE_CODE_TMPDIR='\#(temporary)' DISABLE_AUTOUPDATER='1' TMPDIR='\#(temporary)' claude --settings '{"sandbox":{"enabled":false}}' --x --session-id \#(id)"#
             case .codex: #"TMPDIR='\#(temporary)' codex --no-daemon -c 'sandbox_mode="danger-full-access"' -c 'projects={"\#(ground.work)"={trust_level="trusted"}}' --x"#
-            case .vibe: "TMPDIR='\(temporary)' vibe --x --session-id \(low)"
-            case .pi: "TMPDIR='\(temporary)' pi --x --session-id \(low)"
+            case .vibe: "TMPDIR='\(temporary)' vibe --trust --x --session-id \(low)"
+            case .pi: "TMPDIR='\(temporary)' pi --approve --x --session-id \(low)"
             default: "OPENCODE_PTY_SOCKET_DIR='\(temporary)' TMPDIR='\(temporary)' XDG_CACHE_HOME='\(ground.home)/Library/Caches/com.canopy.app/sandbox' opencode --standalone --x --session ses_\(low.filter { $0 != "-" }.prefix(26))"
             }
             #expect(command(state.launchPlan(for: session)) == """
@@ -223,9 +223,9 @@ struct SandboxLaunchTests {
             "packages/standalone/codex", "shell_snapshots/a.sh", "tmp/arg0-macos/a/git", ".tmp/plugins/a", ".env",
             "agents/a.toml", "managed_config.toml", "AGENTS.override.md", "app-server-daemon/daemon.pid",
         ]),
-        (.vibe, ".vibe", [".env", "AGENTS.md"]),
-        (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md"]),
-        (.opencode, ".local/share/opencode", ["bin/rg", "repos/a"]),
+        (.vibe, ".vibe", [".env", "AGENTS.md", "trusted_folders.toml"]),
+        (.pi, ".pi/agent", ["SYSTEM.md", "AGENTS.md", "trust.json"]),
+        (.opencode, ".local/share/opencode", ["bin/rg", "repos/a", "snapshot/a/b/config"]),
         (.opencode, ".cache/opencode", ["node_modules/a.js", "bin/rg"]),
     ])
     func whatRunsOutsideIsProtected(kind: AgentKind, folder: String, paths: [String]) async throws {
@@ -242,15 +242,16 @@ struct SandboxLaunchTests {
     @Test func programsNamedInTheSettingsAreProtected() async throws {
         try await withState { state, ground in
             try ground.write(#"""
-                {"statusLine": {"command": "bash ~/.claude/line.sh"}, "permissions": {"allow": ["Read(~/.claude/projects/**)"]},
-                 "hooks": {"Stop": [{"hooks": [{"command": "$HOME\/.claude\/mine/deep/hook && date >> ~/.claude/log.txt"}]}]}}
+                {"statusLine": {"command": "cd \"$CLAUDE_CONFIG_DIR\" && bash Line.sh"}, "permissions": {"allow": ["Read(~/.claude/projects/**)"]},
+                 "hooks": {"Stop": [{"hooks": [{"command": "$HOME\/.claude\/mine/deep/hook && date >> ~/.claude/log.txt; bash other/plain"}]}]}}
                 """#, to: ".claude/settings.json")
-            for path in ["line.sh", "mine/deep/hook", "log.txt", "projects/p/a.jsonl"] { try ground.write("mine", to: ".claude/" + path) }
+            for path in ["line.sh", "mine/deep/hook", "log.txt", "projects/p/a.jsonl", "projects/p/a.sh", "other/plain", "unnamed.sh"] { try ground.write("mine", to: ".claude/" + path) }
             chmod(ground.home + "/.claude/mine/deep/hook", 0o755)
             let profile = try ground.save(state.sandboxProfile(for: session(.claude, in: ground.work)))
-            _ = try await ground.run("for f in line.sh mine/deep/hook mine/new log.txt projects/p/a.jsonl; do echo new > ../.claude/$f; done", in: profile)
+            _ = try await ground.run("for f in line.sh mine/deep/hook mine/new other/plain log.txt projects/p/a.jsonl; do echo new > ../.claude/$f; done", in: profile)
             #expect(ground.read(".claude/line.sh") == "mine")
             #expect(ground.read(".claude/mine/deep/hook") == "mine")
+            #expect(ground.read(".claude/other/plain") == "mine")
             #expect(ground.read(".claude/mine/new") == nil)
             #expect(ground.read(".claude/log.txt") == "new\n")
             #expect(ground.read(".claude/projects/p/a.jsonl") == "new\n")

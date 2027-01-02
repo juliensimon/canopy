@@ -65,31 +65,41 @@ extension SandboxRules {
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
-            protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected) } + [git.pointer].compactMap { $0 },
+            protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 },
             hidden: secrets(home: environment.home) + [configDir] + others,
             gitFolder: git.folder, ownGitFolder: git.own,
             reachableSockets: [folder, files.temporary])
     }
 
     /// A status line or a hook is a program of the person's, and it can be
-    /// anywhere among the agent's files. Folders count if there is a program in
-    /// them: a hook also names the log it writes.
-    static func programs(in folder: String, namedIn settings: [String]) -> [String] {
+    /// anywhere among the agent's files. What the settings name counts as one,
+    /// unless it looks like the log or the list that a hook writes.
+    static func programs(in folder: String, namedIn settings: [String], except data: Set<String>) -> [String] {
         let files = FileManager.default
-        let texts = settings.compactMap { try? String(contentsOfFile: $0, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/") }
+        let words = Set(settings.compactMap { try? String(contentsOfFile: $0, encoding: .utf8).lowercased() }.flatMap {
+            $0.split { !$0.isLetter && !$0.isNumber && !"._-".contains($0) }
+        })
         func isProgram(_ path: String) -> Bool {
             var isFolder: ObjCBool = false
             guard files.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue else { return false }
-            return files.isExecutableFile(atPath: path)
-                || ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "php", "lua"].contains((path as NSString).pathExtension)
+            return files.isExecutableFile(atPath: path) || ![
+                "log", "txt", "json", "jsonl", "csv", "md", "db", "sqlite", "lock", "pid", "tmp",
+            ].contains((path as NSString).pathExtension.lowercased())
+        }
+        func holdsProgram(_ path: String) -> Bool {
+            guard let names = files.enumerator(atPath: path) else { return false }
+            var seen = 0
+            for case let name as String in names {
+                seen += 1
+                // Too many to look at them all.
+                if seen > 2000 || isProgram(path.appendingPath(name)) { return true }
+            }
+            return false
         }
         return ((try? files.contentsOfDirectory(atPath: folder)) ?? []).filter { name in
-            let mention = "/\((folder as NSString).lastPathComponent)/\(name)"
-            guard texts.contains(where: { $0.contains(mention) }) else { return false }
+            guard !data.contains(name), words.contains(Substring(name.lowercased())) else { return false }
             let path = folder.appendingPath(name)
-            return isProgram(path) || (files.enumerator(atPath: path)?.prefix(2000).contains {
-                isProgram(path.appendingPath($0 as? String ?? ""))
-            } ?? false)
+            return isProgram(path) || holdsProgram(path)
         }.map(folder.appendingPath)
     }
 
@@ -101,11 +111,15 @@ extension SandboxRules {
 
     /// What goes in front of an agent's command. The shell fills in the tab's
     /// own terminal, which Canopy does not know before it starts.
-    static func launcher(files: SandboxFiles, environment: [String: String]) -> String {
-        let set = environment.merging(["TMPDIR": files.temporary]) { $1 }.sorted { $0.key < $1.key }
+    /// - Parameter withToken: also hands on the pipe with Claude's token.
+    static func launcher(files: SandboxFiles, environment: [String: String], terminal: String = #""$(tty)""#, withToken: Bool = false) -> String {
+        var set = environment.merging(["TMPDIR": files.temporary]) { $1 }
+        if withToken { set["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = "7" }
+        let pipe = withToken ? "7< \(SandboxBackend.shellSingleQuoted(files.token)) " : ""
+        let variables = set.sorted { $0.key < $1.key }
             .map { "\($0.key)=\(SandboxBackend.shellSingleQuoted($0.value))" }
-        return ([#"/usr/bin/sandbox-exec -D TTY="$(tty)" -f"#, SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
-            + dropped.map { "-u \($0)" } + set).joined(separator: " ")
+        return (["/usr/bin/sandbox-exec \(pipe)-D TTY=\(terminal) -f", SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
+            + dropped.map { "-u \($0)" } + variables).joined(separator: " ")
     }
 
     struct Git: Equatable {

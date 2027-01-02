@@ -60,8 +60,15 @@ struct PiAdapter: AgentAdapter {
             state: [folder],
             protected: [
                 "settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin",
-                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md",
+                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "trust.json",
             ].map(folder.appendingPath) + unlessRenewed(signIn),
-            credentials: [signIn], neededFile: (signIn, "{}"))
+            data: ["sessions"], credentials: [signIn], neededFile: (signIn, "{}"))
+    }
+
+    /// It asks whether to trust a new folder and saves the answer where the
+    /// sandbox does not let it.
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        let isAnswered = flag(["--approve", "-a", "--no-approve", "-na"], in: flags) != nil
+        return .run(flags: isAnswered ? flags : line("--approve", flags), environment: [:])
     }
 }

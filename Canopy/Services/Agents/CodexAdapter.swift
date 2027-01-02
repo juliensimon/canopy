@@ -73,6 +73,7 @@ struct CodexAdapter: AgentAdapter {
                 // Codex itself, and what every open session finds its programs with.
                 "packages", "app-server-daemon", "shell_snapshots", "tmp",
             ].map(folder.appendingPath),
+            data: ["sessions", "archived_sessions", "log"],
             credentials: [folder.appendingPath("auth.json")])
     }
 

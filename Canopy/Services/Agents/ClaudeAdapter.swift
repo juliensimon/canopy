@@ -39,6 +39,7 @@ struct ClaudeAdapter: AgentAdapter {
                 // Claude itself, what Chrome starts, and what its helper outside does next.
                 "local", "chrome", "jobs", "daemon",
             ].map(folder.appendingPath),
+            data: ["projects", "sessions", "todos", "tasks", "plans", "file-history", "paste-cache", "debug", "backups", "teams"],
             credentials: [folder.appendingPath(".credentials.json")])
     }
 

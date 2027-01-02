@@ -62,6 +62,8 @@ struct AgentFiles: Sendable {
     /// In there, programs, what makes it run programs, and what changes what it
     /// may do. Another session, perhaps without a sandbox, would obey it.
     var protected: [String]
+    /// Names in there of what never holds a program, whatever the settings say.
+    var data: Set<String> = []
     /// Its sign-in, which the other agents must not read.
     var credentials: [String]
     /// Folders among `protected` that it will not start without, and a file

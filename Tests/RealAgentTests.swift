@@ -184,6 +184,9 @@ struct RealAgentTests {
         var setup = setup(kind, home: home, work: work, url: server.url)
         // It asks when its own sandbox is in the way, and that one is off here.
         if Self.isSandboxed, kind == .codex { setup.asks = false }
+        // Claude signs in with Canopy's token there.
+        let token = "sk-ant-oat01-" + UUID().uuidString
+        if Self.isSandboxed { setup.variables["ANTHROPIC_AUTH_TOKEN"] = nil }
         for (name, text) in setup.files {
             let file = home + "/" + name
             try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -200,6 +203,9 @@ struct RealAgentTests {
             let state = AppState(configDir: home + "/config")
             state.agentEnvironment = environment
             state.postSessionNotification = { _, _, _, _ in }
+            state.claudeToken = MemoryStore(token)
+            state.settings.agentFlags = [kind.rawValue: setup.flags]
+            state.settings.sandboxBackend = Self.isSandboxed ? .canopy : .off
             state.loadSessions()
             return state
         }
@@ -207,8 +213,6 @@ struct RealAgentTests {
         // First start, and a prompt that makes it run a command.
         let first = open()
         defer { first.stopAllSessions() }
-        first.settings.agentFlags = [kind.rawValue: setup.flags]
-        first.settings.sandboxBackend = Self.isSandboxed ? .canopy : .off
         first.createSession(name: "one", directory: work, agent: kind)
         let id = try #require(first.sessions.first?.id)
         var tab = try await Tab(first, id, variables)
@@ -220,6 +224,10 @@ struct RealAgentTests {
         #expect(Date().timeIntervalSince(before) < 12)
         try await tab.wait("first conversation known") { tab.conversation != nil }
         #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
+        if Self.isSandboxed, kind == .claude { #expect(server.signIns == ["Bearer " + token]) }
+        // Every program of this person can read the variables of a command.
+        let seenByTool = try String(contentsOfFile: work + "/variables-of-tool.txt", encoding: .utf8)
+        #expect(seenByTool.contains("PATH=") && !seenByTool.contains(token))
         let alpha = try #require(tab.conversation)
         try await check(agent, alpha, work, environment, says: "first question alpha")
 
@@ -247,6 +255,7 @@ struct RealAgentTests {
         tab.forget()
         second.sendPrompt(SavedPrompt(title: "t", body: "third question\ngamma in {{dir}}"), to: try #require(second.sessions.first))
         #expect(second.stateProblem == nil)
+        #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
         try await tab.wait("third answer") { server.conversations.contains { $0.contains("gamma") } && tab.seen.contains(.justFinished) }
         let asked = try #require(server.conversations.last { $0.contains("gamma") })
         #expect(asked.contains("beta") && !asked.contains("alpha"))

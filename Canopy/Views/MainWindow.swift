@@ -206,7 +206,7 @@ struct SessionView: View {
         Group {
             if let reason = terminalSession.launchRefusal {
                 LaunchRefusedView(
-                    reason: reason,
+                    reason: reason, needsToken: terminalSession.claudeTokenNeeded,
                     tryAgain: { appState.retrySession(session.id) },
                     close: { appState.closeSession(id: session.id, force: true) }
                 )
@@ -221,18 +221,20 @@ struct SessionView: View {
 }
 
 /// Takes the place of a terminal that Canopy would not start.
-private struct LaunchRefusedView: View {
+struct LaunchRefusedView: View {
     let reason: String
+    /// For Claude in Canopy's sandbox. Saving it starts the tab.
+    var needsToken = false
     let tryAgain: () -> Void
     let close: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle")
+            Image(systemName: needsToken ? "key" : "exclamationmark.triangle")
                 .font(.system(size: 28))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("This session did not start")
+            Text(needsToken ? "Sign Claude in for the sandbox" : "This session did not start")
                 .font(.headline)
             Text(reason)
                 .font(.callout)
@@ -240,10 +242,25 @@ private struct LaunchRefusedView: View {
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
                 .frame(maxWidth: 460)
+            if needsToken {
+                VStack(alignment: .leading, spacing: 10) {
+                    ClaudeTokenSteps()
+                    ClaudeTokenField(button: "Start")
+                    Text("Canopy keeps it in your Keychain and gives it only to Claude in the sandbox. With an API key you don't need it: put the key in your shell's ANTHROPIC_API_KEY and try again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 460, alignment: .leading)
+            }
             HStack {
                 Button("Close Tab", action: close)
-                Button("Try Again", action: tryAgain)
-                    .keyboardShortcut(.defaultAction)
+                if needsToken {
+                    Button("Try Again", action: tryAgain)
+                } else {
+                    Button("Try Again", action: tryAgain)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
             .padding(.top, 4)
         }

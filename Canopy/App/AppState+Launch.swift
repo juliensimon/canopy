@@ -28,7 +28,7 @@ extension AppState {
     }
 
     /// What is known now, without waiting.
-    private var knownEnvironment: AgentEnvironment {
+    var knownEnvironment: AgentEnvironment {
         agentEnvironment ?? AgentEnvironment(home: NSHomeDirectory(), isComplete: false)
     }
 
@@ -50,6 +50,7 @@ extension AppState {
     func retrySession(_ id: UUID) {
         guard let terminal = terminalSessions[id], terminal.launchRefusal != nil else { return }
         terminal.launchRefusal = nil
+        terminal.claudeTokenNeeded = false
         terminal.hasCompletedSetup = false
         agentEnvironment = nil
         environmentLoad = nil
@@ -72,15 +73,26 @@ extension AppState {
         await dropGuessIfRunning(id)
         // Closed while waiting.
         guard let session = current(), terminalSessions[id] === terminal else { return }
-        switch launchPlan(for: session) {
+        var plan = launchPlan(for: session)
+        if case .run = plan, sandboxBackend(for: session) == .canopy {
+            if let reason = await prepareSandbox(for: session) {
+                plan = .refuse(reason)
+            } else if session.agent == .claude {
+                switch await claudeSignIn(for: session) {
+                case .itsOwn: break
+                case .token: plan = launchPlan(for: session, withToken: true)
+                case .unreadable(let reason): plan = .refuse(reason)
+                case .missing(let reason):
+                    plan = .refuse(reason)
+                    terminal.claudeTokenNeeded = true
+                }
+            }
+            guard current() != nil, terminalSessions[id] === terminal else { return removeSandbox(of: id) }
+        }
+        switch plan {
         case .refuse(let reason):
             terminal.launchRefusal = reason
         case .run(let command, let assignedId):
-            if sandboxBackend(for: session) == .canopy, let reason = await prepareSandbox(for: session) {
-                terminal.launchRefusal = reason
-                return
-            }
-            guard current() != nil, terminalSessions[id] === terminal else { return removeSandbox(of: id) }
             // Save BEFORE the command is sent: a crash in between must not leave
             // the agent holding an id that Canopy has forgotten, which the next
             // launch would then collide with ("Session ID ... is already in use").
@@ -134,7 +146,7 @@ extension AppState {
     /// The command for a session, or why there is none. A session that cannot
     /// run as chosen starts nothing: not another agent, not another folder, and
     /// above all not without its sandbox.
-    func launchPlan(for session: SessionInfo) -> LaunchPlan {
+    func launchPlan(for session: SessionInfo, withToken: Bool = false) -> LaunchPlan {
         guard let agent = Agents.adapter(for: session.agent) else {
             return .refuse("This version of Canopy doesn't know the agent “\(session.agent.rawValue)”.")
         }
@@ -172,7 +184,8 @@ extension AppState {
                 return .refuse(reason)
             case .run(let own, let environment):
                 flags = own
-                sandbox = SandboxRules.launcher(files: sandboxFiles(of: session.id), environment: environment) + " "
+                sandbox = SandboxRules.launcher(
+                    files: sandboxFiles(of: session.id), environment: environment, withToken: withToken) + " "
             }
         }
 
@@ -192,71 +205,7 @@ extension AppState {
         return .run(command: command, assignedId: assignedId)
     }
 
-    // MARK: - Canopy's sandbox
-
-    var sandboxRoot: String { configDir.appendingPath("v2/sandbox") }
-    func sandboxFiles(of id: UUID) -> SandboxFiles { SandboxFiles(id: id, in: sandboxRoot) }
-    func removeSandbox(of id: UUID) { sandboxFiles(of: id).remove() }
-
-    func sandboxProfile(for session: SessionInfo) -> SandboxProfile {
-        guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
-        return SandboxRules.profile(
-            agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
-            configDir: configDir, in: knownEnvironment)
-    }
-
-    /// The agent's settings may be elsewhere then, and would not be protected.
-    private var shellDidNotAnswer: String? {
-        knownEnvironment.isComplete ? nil
-            : "Your shell did not tell Canopy in time where the agents keep their files, which the sandbox has to know. Try again."
-    }
-
-    private func confine(_ session: SessionInfo, _ agent: any AgentAdapter, flags: String) -> Confinement {
-        if let shellDidNotAnswer { return .refuse(shellDidNotAnswer) }
-        let folder = session.workingDirectory
-        if SandboxBackend.isUnsafeContainerWorkingDirectory(folder, home: knownEnvironment.home) {
-            return .refuse("Canopy's sandbox can't run in your home folder or above it, because an agent may change everything in its folder. Use a project folder, or turn the sandbox off.")
-        }
-        // A shell alone can run an alias, and the sandbox is not one.
-        if knownEnvironment.executables[agent.kind] == nil, knownEnvironment.shellOnly.contains(agent.kind) {
-            return .refuse("\(agent.displayName) is only an alias or a function in your shell, and the sandbox can start only programs. Install it, or turn the sandbox off.")
-        }
-        let repository = SandboxRules.git(of: folder).folder.map { ($0 as NSString).deletingLastPathComponent }
-        let folders = [SandboxBackend.realResolvedPath(folder)] + [repository].compactMap { $0 }
-        return agent.confinement(
-            flags: flags, folders: folders.reduce(into: []) { if !$0.contains($1) { $0.append($1) } },
-            temporary: sandboxFiles(of: session.id).temporary, in: knownEnvironment)
-    }
-
-    /// Writes what the command needs. Returns why the sandbox cannot be used.
-    func prepareSandbox(for session: SessionInfo) async -> String? {
-        if !isSandboxProven {
-            if let reason = await proveSandbox() {
-                return "Canopy's sandbox doesn't hold on this Mac, so \(session.agent.displayName) was not started. \(reason)"
-            }
-            isSandboxProven = true
-        }
-        // Also if another tab asks it again just now.
-        if let shellDidNotAnswer { return shellDidNotAnswer }
-        do {
-            // Made now, or an agent could make them elsewhere, with settings in
-            // them, and move them in.
-            let own = Agents.adapter(for: session.agent)?.ownFiles(in: knownEnvironment)
-            for folder in (own?.state ?? []) + (own?.needed ?? []) {
-                try FileManager.default.createDirectory(
-                    atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            }
-            // `withoutOverwriting`: it can be a sign-in.
-            if let file = own?.neededFile, !FileManager.default.fileExists(atPath: file.path) {
-                try Data(file.text.utf8).write(to: URL(fileURLWithPath: file.path), options: .withoutOverwriting)
-                chmod(file.path, 0o600)
-            }
-            try sandboxFiles(of: session.id).write(sandboxProfile(for: session).text)
-            return nil
-        } catch {
-            return "Canopy could not set up the sandbox, so \(session.agent.displayName) was not started (\(error.localizedDescription))."
-        }
-    }
+    // MARK: - Conversation, flags and sandbox of a session
 
     /// The conversation to open, and its id when Canopy chose it just now.
     private func conversation(

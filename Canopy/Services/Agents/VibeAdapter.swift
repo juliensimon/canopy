@@ -38,8 +38,15 @@ struct VibeAdapter: AgentAdapter {
         let folder = environment.folder(.vibe)
         return AgentFiles(
             state: [folder],
-            protected: ["config.toml", "hooks.toml", "skills", "tools", "agents", "prompts", "plugins", "AGENTS.md", ".env"]
+            protected: ["config.toml", "hooks.toml", "skills", "tools", "agents", "prompts", "plugins", "AGENTS.md", ".env", "trusted_folders.toml"]
                 .map(folder.appendingPath),
+            data: ["logs"],
             credentials: [folder.appendingPath(".env")])
+    }
+
+    /// It asks whether to trust a new folder and saves the answer where the
+    /// sandbox does not let it.
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        .run(flags: flag(["--trust"], in: flags) == nil ? line("--trust", flags) : flags, environment: [:])
     }
 }
