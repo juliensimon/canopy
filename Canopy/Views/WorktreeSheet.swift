@@ -21,7 +21,7 @@ struct WorktreeSheet: View {
     @State private var errorMessage: String?
     @State private var isCreating = false
 
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     init(preselectedProjectId: UUID? = nil) {
         self.preselectedProjectId = preselectedProjectId

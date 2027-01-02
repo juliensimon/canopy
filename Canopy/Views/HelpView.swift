@@ -129,6 +129,8 @@ struct HelpView: View {
                             • Undoing file changes in OpenCode. Being asked by Codex before each command.
                             Apple calls the tool behind it deprecated, but still ships it. Canopy tests the sandbox before the first agent starts.
                             """)
+                    concept("Canopy's Own Git",
+                            "Canopy also runs git, for example to make a worktree or to merge. It does that in a small sandbox too, because an agent can write what git runs. So the repository's hooks don't run then. Use a setup command for what a new worktree needs. A large file (Git LFS) that needs a sign-in to download stays a pointer: run git lfs pull in the worktree.")
                     concept("Sandbox Login (Apple container)",
                             "macOS keeps Claude's credentials in the Keychain, which the Linux VM can't read. Run /login once inside your first sandboxed session — credentials persist in the mounted ~/.claude for all later sessions.")
                     concept("Sandbox Image (Apple container)",

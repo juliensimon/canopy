@@ -42,6 +42,17 @@ enum SandboxRules {
         return (files + browsers).map { home + "/" + $0 }
     }
 
+    /// For what Canopy itself puts in the person's temporary folder for a moment.
+    /// Agents can write everywhere else in it.
+    static func ownTemporary(_ name: String) -> String { (userTemporary() ?? "/private/tmp") + "/canopy-own-" + name }
+
+    private static func userTemporary() -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0, let resolved = realpath(buffer, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     /// Apple's library and `mktemp` ignore `TMPDIR`, so the shared folders stay
     /// writable. Except what programs outside run or trust from there:
     /// `xcrun_db` decides which compiler and git the whole Mac uses.
@@ -50,13 +61,9 @@ enum SandboxRules {
         var except = [
             "/private/tmp/canopy-", "/private/tmp/claude-", "/private/tmp/tmux-", "/private/tmp/ssh-", "/private/tmp/com.apple.launchd.",
         ]
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        if confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0,
-           let resolved = realpath(buffer, nil) {
-            defer { free(resolved) }
-            let folder = String(cString: resolved)
+        if let folder = userTemporary() {
             writable.append(folder)
-            except.append(folder + "/xcrun_db")
+            except += [folder + "/xcrun_db", folder + "/canopy-own-"]
         }
         return (writable, except)
     }
@@ -72,7 +79,7 @@ extension SandboxRules {
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
-        return SandboxProfile(
+        var profile = SandboxProfile(
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
@@ -80,23 +87,35 @@ extension SandboxRules {
             hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
-            reachableSockets: [folder, files.temporary] + [sshSocket].compactMap { $0 })
+            reachableSockets: [folder, files.temporary])
+        if let socket = sshSocket.flatMap({ Self.sshSocket($0, outside: profile) }) { profile.reachableSockets.append(socket) }
+        return profile
     }
 
-    /// The socket of the person's SSH agent, unless agents could put a link to
-    /// another program's in its place.
-    static func sshSocket(_ path: String) -> String? {
+    /// The socket of the person's SSH agent, unless an agent could put a link to
+    /// another program's in its place. Every link on the way counts.
+    static func sshSocket(_ path: String, outside profile: SandboxProfile) -> String? {
         guard path.hasPrefix("/") else { return nil }
-        let shared = temporary()
-        var step = path
-        while step.count > 1 {
-            let isOpen = SandboxProfile.places(step).contains { place in
-                shared.writable.contains { isInside(place, $0) && place != $0 } && !shared.exceptPrefixes.contains { place.hasPrefix($0) }
+        let open = (profile.writable + profile.added + profile.temporary).map(SandboxBackend.realResolvedPath)
+        var found = "", rest = path.split(separator: "/").map(String.init), links = 0
+        while !rest.isEmpty {
+            let name = rest.removeFirst()
+            if name == "." { continue }
+            if name == ".." { found = (found as NSString).deletingLastPathComponent; continue }
+            let next = (found == "/" ? "" : found) + "/" + name
+            let canChange = open.contains { next != $0 && isInside(next, $0) }
+                && !profile.temporaryExceptPrefixes.contains { next.hasPrefix($0) }
+            if canChange { return nil }
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: next) {
+                links += 1
+                guard links < 32 else { return nil }
+                if target.hasPrefix("/") { found = "" }
+                rest = target.split(separator: "/").map(String.init) + rest
+            } else {
+                found = next
             }
-            if isOpen { return nil }
-            step = (step as NSString).deletingLastPathComponent
         }
-        return SandboxBackend.realResolvedPath(path)
+        return found
     }
 
     /// What `ssh` needs besides the agent that has the keys.
@@ -137,6 +156,15 @@ extension SandboxRules {
             .map { "“\(path)” is hidden from agents, but this one needs “\($0)”." }
     }
 
+    /// What Canopy's own git may not read. A closed folder can still be where
+    /// the person has this repository.
+    static func hiddenFromGit(home: String, added: [String], needed: [String]) -> [String] {
+        let needed = needed.flatMap(SandboxProfile.places)
+        return (secrets(home: home) + added).filter { path in
+            !SandboxProfile.places(path).contains { place in needed.contains { isInside($0, place) } }
+        }
+    }
+
     private static func isInside(_ path: String, _ folder: String) -> Bool { path == folder || path.hasPrefix(folder + "/") }
 
     /// A status line or a hook is a program of the person's, and it can be
@@ -173,7 +201,7 @@ extension SandboxRules {
 
     /// Variables that open doors the sandbox closes. Others stay: agents get
     /// their own keys that way.
-    private static let dropped = [
+    static let dropped = [
         "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
     ]
 

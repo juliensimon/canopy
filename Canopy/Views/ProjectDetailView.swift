@@ -17,7 +17,7 @@ struct ProjectDetailView: View {
     @State private var openPRs: [GitPRInfo] = []
     @State private var worktreeDiffStats: [String: GitDiffStat] = [:]
     @State private var worktreeCollisions: [String: WorktreeCollisionReport] = [:]
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     var projectSessions: [SessionInfo] {
         appState.sessions.filter { $0.projectId == project.id }

@@ -8,7 +8,7 @@ import Foundation
 /// matches wins, so the order of the rules below is part of their meaning.
 /// `SandboxEscapeTests` has an attempt for each of them.
 struct SandboxProfile: Equatable, Sendable {
-    enum Network: Equatable, Sendable { case internet, thisMacOnly }
+    enum Network: Equatable, Sendable { case internet, thisMacOnly, none }
 
     /// Files and folders, with everything in them, that may be changed.
     var writable: [String] = []
@@ -17,7 +17,8 @@ struct SandboxProfile: Equatable, Sendable {
     /// Folders that the person added. Not the repositories in them, where
     /// settings and hooks are programs that run outside later.
     var added: [String] = []
-    /// Folders shared with programs outside. Weaker than `writable`.
+    /// Folders shared with programs outside. Weaker than `writable`: they can
+    /// be moved or deleted as a whole.
     var temporary: [String] = []
     var temporaryExceptPrefixes: [String] = []
     /// Never changed, also when inside something writable or not there yet.
@@ -38,6 +39,7 @@ struct SandboxProfile: Equatable, Sendable {
 
     /// For `Process`, whose programs have no terminal.
     static func arguments(profile path: String) -> [String] { ["-D", "TTY=/dev/null", "-f", path] }
+    static func arguments(text: String) -> [String] { ["-D", "TTY=/dev/null", "-p", text] }
 
     var text: String {
         let writable = writable.map(Self.real), added = added.map(Self.real), temporary = temporary.map(Self.real)
@@ -87,11 +89,12 @@ struct SandboxProfile: Equatable, Sendable {
         case .internet:
             rules.append("(deny network-outbound (remote unix-socket))")
             rules += Self.rule("allow network-outbound", [Self.filter("literal", "/private/var/run/mDNSResponder")] + sockets)
-        case .thisMacOnly:
+        case .thisMacOnly, .none:
+            // The second one downloads in the background for whoever asks.
+            rules += ["(deny network*)", #"(deny mach-lookup (global-name "com.apple.nsurlsessiond"))"#]
+        }
+        if network == .thisMacOnly {
             rules += [
-                "(deny network*)",
-                // Downloads in the background for whoever asks.
-                #"(deny mach-lookup (global-name "com.apple.nsurlsessiond"))"#,
                 #"(allow network-bind (local ip "localhost:*") (local unix-socket))"#,
                 #"(allow network-inbound (local ip "localhost:*") (local unix-socket))"#,
             ]

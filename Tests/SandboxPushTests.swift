@@ -145,10 +145,13 @@ struct SandboxPushTests {
         try await withState(allowsPush: true) { state, ground, session in
             let key = ground.home + "/.ssh/id_test", list = "ssh-add -l 2>&1; echo ran"
             let target = try Agent(key: key), shared = try Agent(key: key, in: "/tmp/cnpy-"), hidden = try Agent(key: key, in: ground.home + "/.ssh/")
-            let link = "/tmp/cnpy-\(UUID().uuidString.prefix(8))", outside = ground.home + "/agent"
-            for path in [link, outside] { try fm.createSymbolicLink(atPath: path, withDestinationPath: target.socket) }
+            let link = "/tmp/cnpy-\(UUID().uuidString.prefix(8))", outside = ground.home + "/agent", through = ground.home + "/through"
+            let cache = ground.home + "/.npm/agent"
+            try fm.createDirectory(atPath: ground.home + "/.npm", withIntermediateDirectories: true)
+            for path in [link, outside, cache] { try fm.createSymbolicLink(atPath: path, withDestinationPath: target.socket) }
+            try fm.createSymbolicLink(atPath: through, withDestinationPath: link)
             defer { try? fm.removeItem(atPath: link) }
-            for socket in [shared.socket, link] {
+            for socket in [shared.socket, link, through, cache] {
                 let output = try await run(list, state, ground, session, socket: socket)
                 #expect(output.contains("ran") && !output.contains("made-up"), "\(output)")
             }

@@ -49,7 +49,7 @@ struct AddProjectSheet: View {
     @State private var validationMessage = ""
     @State private var selectedColorIndex: Int = 0
 
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

@@ -8,7 +8,15 @@ import Foundation
 /// - Output parsing is straightforward for the commands we need
 ///
 /// All methods are async and throw on non-zero exit codes.
+///
+/// Git runs programs that a repository's settings and files name, and an agent
+/// can have written those. So every call runs in a sandbox of its own, and not
+/// at all without one.
 struct GitService {
+    var home = NSHomeDirectory()
+    /// What the person closed to agents, besides the usual places.
+    var hidden: [String] = []
+    var sandbox = "/usr/bin/sandbox-exec"
 
     // MARK: - Worktree Operations
 
@@ -38,28 +46,38 @@ struct GitService {
         } else {
             args += [worktreePath, branch]
         }
-        try await run(args, in: repoPath)
+        // An agent in the repository could put a link there to anywhere.
+        let place = (repoPath as NSString).standardizingPath + "/", new = (worktreePath as NSString).standardizingPath
+        let inside = SandboxBackend.realResolvedPath(repoPath) + "/"
+        if new.hasPrefix(place), !SandboxProfile.places(new).allSatisfy({ $0.hasPrefix(inside) }) {
+            throw GitError.commandFailed("The folder for the new worktree leads out of the repository: \(worktreePath)")
+        }
+        // Git may make the worktree itself, and nothing around it.
+        try FileManager.default.createDirectory(
+            atPath: (worktreePath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try await run(args, in: repoPath, .worktree(worktreePath))
     }
 
     /// Removes a worktree and its directory.
     func removeWorktree(repoPath: String, worktreePath: String) async throws {
-        try await run(["worktree", "remove", "--force", worktreePath], in: repoPath)
+        try await run(["worktree", "remove", "--force", worktreePath], in: repoPath, .worktree(worktreePath))
     }
 
     /// Lists all worktrees for a repository.
     func listWorktrees(repoPath: String) async throws -> [WorktreeInfo] {
-        let output = try await run(["worktree", "list", "--porcelain"], in: repoPath)
+        let output = try await run(["worktree", "list", "--porcelain"], in: repoPath, .read)
         return parseWorktreeList(output)
     }
 
     // MARK: - Branch Operations
 
-    /// Lists local branches, returning them sorted with current branch first.
-    /// Checks if a worktree has uncommitted changes or unmerged commits.
+    /// Checks if a worktree has uncommitted changes. No answer counts as yes:
+    /// the warning before a worktree is deleted depends on it.
     func worktreeHasChanges(worktreePath: String) async -> Bool {
-        // Check for uncommitted changes
-        let hasUncommitted = (try? await run(["status", "--porcelain"], in: worktreePath))
-            .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        // One that is gone has nothing to lose.
+        guard FileManager.default.fileExists(atPath: worktreePath) else { return false }
+        let hasUncommitted = (try? await run(["status", "--porcelain"], in: worktreePath, .read))
+            .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true
         return hasUncommitted
     }
 
@@ -76,7 +94,7 @@ struct GitService {
         guard let base = resolvedBase else {
             return true
         }
-        guard let count = (try? await run(["rev-list", "--count", "\(base)..\(branch)"], in: repoPath))
+        guard let count = (try? await run(["rev-list", "--count", "\(base)..\(branch)"], in: repoPath, .read))
             .flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else {
             return true
         }
@@ -85,13 +103,14 @@ struct GitService {
 
     /// Deletes a local branch.
     func deleteBranch(repoPath: String, branch: String) async throws {
-        try await run(["branch", "-D", branch], in: repoPath)
+        try await run(["branch", "-D", branch], in: repoPath, .change)
     }
 
+    /// Lists local branches, returning them sorted with current branch first.
     func listBranches(repoPath: String) async throws -> [BranchInfo] {
         let output = try await run(
             ["branch", "--format=%(refname:short)\t%(HEAD)\t%(upstream:short)"],
-            in: repoPath
+            in: repoPath, .read
         )
         return output.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -106,7 +125,7 @@ struct GitService {
 
     /// Returns the current branch name.
     func currentBranch(repoPath: String) async throws -> String {
-        let output = try await run(["rev-parse", "--abbrev-ref", "HEAD"], in: repoPath)
+        let output = try await run(["rev-parse", "--abbrev-ref", "HEAD"], in: repoPath, .read)
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -119,13 +138,13 @@ struct GitService {
 
         for candidate in candidates {
             // Check if candidate exists
-            guard let _ = try? await run(["rev-parse", "--verify", candidate], in: repoPath) else {
+            guard let _ = try? await run(["rev-parse", "--verify", candidate], in: repoPath, .read) else {
                 continue
             }
             // Count commits between merge-base and branch tip
             if let output = try? await run(
                 ["rev-list", "--count", "\(candidate)..\(branch)"],
-                in: repoPath
+                in: repoPath, .read
             ) {
                 let distance = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? Int.max
                 if distance < bestDistance {
@@ -141,13 +160,13 @@ struct GitService {
 
     /// Returns true if the working tree has uncommitted changes (staged or unstaged).
     func hasUncommittedChanges(repoPath: String) async throws -> Bool {
-        let output = try await run(["status", "--porcelain"], in: repoPath)
+        let output = try await run(["status", "--porcelain"], in: repoPath, .read)
         return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Returns the number of commits in `from` that are not in `to`.
     func commitCount(from source: String, to target: String, repoPath: String) async throws -> Int {
-        let output = try await run(["rev-list", "--count", "\(target)..\(source)"], in: repoPath)
+        let output = try await run(["rev-list", "--count", "\(target)..\(source)"], in: repoPath, .read)
         return Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
     }
 
@@ -162,7 +181,7 @@ struct GitService {
     func mergeTreeConflicts(branchA: String, branchB: String, repoPath: String) async -> [String]? {
         guard let result = try? await runAllowingFailure(
             ["merge-tree", "--write-tree", "--name-only", "--no-messages", branchA, branchB],
-            in: repoPath
+            in: repoPath, .readObjects
         ) else {
             return nil
         }
@@ -192,7 +211,7 @@ struct GitService {
         // a large `diff --name-only` in a monorepo can exceed the pipe buffer and
         // deadlock run()'s read-after-wait ordering.
         guard let result = try? await runAllowingFailure(
-            ["diff", "--name-only", "\(base)...\(branch)"], in: repoPath
+            ["diff", "--name-only", "\(base)...\(branch)"], in: repoPath, .read
         ), result.status == 0 else { return [] }
         return result.stdout
             .split(separator: "\n")
@@ -277,7 +296,7 @@ struct GitService {
     /// Note: this performs a `git checkout` on `repoPath` — callers must ensure no active work exists there.
     func mergeInto(target: String, source: String, repoPath: String) async throws -> MergeResult {
         // Record merge-base before merging (deterministic, unlike reflog)
-        let baseOutput = try await run(["merge-base", target, source], in: repoPath)
+        let baseOutput = try await run(["merge-base", target, source], in: repoPath, .read)
         let mergeBase = baseOutput.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // The merge requires checking out target in the user's main repo;
@@ -286,44 +305,93 @@ struct GitService {
         let originalBranch = (try? await currentBranch(repoPath: repoPath)) ?? ""
         func restoreOriginalBranch() async {
             if !originalBranch.isEmpty, originalBranch != "HEAD", originalBranch != target {
-                _ = try? await run(["checkout", originalBranch], in: repoPath, disableHooks: true)
+                _ = try? await run(["checkout", originalBranch], in: repoPath, .checkout)
             }
         }
 
         // Checkout target branch
-        try await run(["checkout", target], in: repoPath, disableHooks: true)
+        try await run(["checkout", target], in: repoPath, .checkout)
+
+        func commit(_ name: String) async throws -> String {
+            try await run(["rev-parse", "\(name)^{commit}"], in: repoPath, .read).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
 
         // Attempt merge
+        let before: String
         do {
-            try await run(["merge", source], in: repoPath, disableHooks: true)
+            before = try await commit("HEAD")
+            try await run(["merge", "--no-gpg-sign", source], in: repoPath, .checkout)
         } catch {
             // Check if it's a conflict
-            let conflictOutput = try await run(["diff", "--name-only", "--diff-filter=U"], in: repoPath)
+            let conflictOutput = try await run(["diff", "--name-only", "--diff-filter=U"], in: repoPath, .read)
             let files = conflictOutput
                 .split(separator: "\n")
                 .map { String($0).trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
 
             if !files.isEmpty {
-                _ = try? await run(["merge", "--abort"], in: repoPath)
+                _ = try? await run(["merge", "--abort"], in: repoPath, .checkout)
                 await restoreOriginalBranch()
                 return .conflict(files: files)
             }
             // Not a conflict — re-throw
+            _ = try? await run(["merge", "--abort"], in: repoPath, .checkout)
             await restoreOriginalBranch()
             throw error
         }
+        // Only a commit that this merge made, and no older one.
+        if let made = try? await [commit("HEAD^1"), commit("HEAD^2")], try await made == [before, commit(source)] {
+            do {
+                try await signMerge(repoPath: repoPath)
+            } catch {
+                _ = try? await run(["reset", "--keep", before], in: repoPath, .checkout)
+                await restoreOriginalBranch()
+                throw error
+            }
+        }
 
         // Count commits that were merged using merge-base
-        let countOutput = try await run(["rev-list", "--count", "\(mergeBase)..\(target)"], in: repoPath)
+        let countOutput = try await run(["rev-list", "--count", "\(mergeBase)..\(target)"], in: repoPath, .read)
         let count = Int(countOutput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         await restoreOriginalBranch()
         return .success(commitCount: count)
     }
 
+    /// Signs the merge commit just made, if the person signs theirs. Apart,
+    /// because the sandbox closes their keys: git makes the commit again in an
+    /// empty repository of Canopy's, where no one has planted anything.
+    private func signMerge(repoPath: String) async throws {
+        func answer(_ args: [String]) async throws -> String {
+            try await run(args, in: repoPath, .read).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard (try? await answer(["config", "--type=bool", "commit.gpgsign"])) == "true" else { return }
+        let parents = try await answer(["rev-parse", "HEAD^@"]).split(separator: "\n").map(String.init)
+        let tree = try await answer(["rev-parse", "HEAD^{tree}"]), message = try await answer(["log", "-1", "--format=%B"])
+        let objects = try await gitCommonDir(path: repoPath) + "/objects"
+        // What to sign with is the person's choice for this repository. What
+        // runs to do it is not.
+        var settings: [String] = []
+        for key in ["user.name", "user.email", "user.signingkey", "gpg.format"] {
+            if let value = try? await answer(["config", key]), !value.isEmpty { settings += ["-c", "\(key)=\(value)"] }
+        }
+
+        let own = SandboxRules.ownTemporary("sign-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: own) }
+        let format = try await answer(["rev-parse", "--show-object-format"])
+        try start(Self.git, ["init", "-q", "--bare", "--template=", "--object-format=\(format)", own], in: "/")
+        let signed = try start(
+            Self.git, settings + ["commit-tree", "-S", tree] + parents.flatMap { ["-p", $0] } + ["-m", message],
+            in: "/", variables: ["GIT_DIR": own, "GIT_OBJECT_DIRECTORY": objects, "PATH": searchPath])
+        guard signed.status == 0 else {
+            throw GitError.commandFailed("The merge could not be signed, so it was undone. \(signed.stderr)")
+        }
+        try await run(
+            ["reset", "--soft", signed.stdout.trimmingCharacters(in: .whitespacesAndNewlines)], in: repoPath, .checkout)
+    }
+
     /// Deletes a local branch. Uses -d (safe delete) — only works if branch is fully merged.
     func deleteBranch(name: String, repoPath: String) async throws {
-        try await run(["branch", "-d", name], in: repoPath)
+        try await run(["branch", "-d", name], in: repoPath, .change)
     }
 
     // MARK: - Status
@@ -331,7 +399,7 @@ struct GitService {
     /// Returns true if the path is inside a git repository.
     func isGitRepo(path: String) async -> Bool {
         do {
-            try await run(["rev-parse", "--is-inside-work-tree"], in: path)
+            try await run(["rev-parse", "--is-inside-work-tree"], in: path, .read)
             return true
         } catch {
             return false
@@ -340,13 +408,13 @@ struct GitService {
 
     /// Returns the root directory of the git repository.
     func repoRoot(path: String) async throws -> String {
-        let output = try await run(["rev-parse", "--show-toplevel"], in: path)
+        let output = try await run(["rev-parse", "--show-toplevel"], in: path, .read)
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Returns the common git directory (stable across worktrees of the same repo).
     func gitCommonDir(path: String) async throws -> String {
-        let output = try await run(["rev-parse", "--git-common-dir"], in: path)
+        let output = try await run(["rev-parse", "--git-common-dir"], in: path, .read)
         let raw = output.trimmingCharacters(in: .whitespacesAndNewlines)
         // --git-common-dir may return a relative path; resolve it
         if raw.hasPrefix("/") { return raw }
@@ -369,10 +437,10 @@ struct GitService {
     /// Returns a summary of uncommitted changes (staged + unstaged) vs HEAD.
     /// Returns nil if the directory is not a git repo or has no commits yet.
     func diffStat(repoPath: String) async -> GitDiffStat? {
-        guard let shortstat = try? await run(["diff", "--shortstat", "HEAD"], in: repoPath) else {
+        guard let shortstat = try? await run(["diff", "--shortstat", "HEAD"], in: repoPath, .read) else {
             return nil
         }
-        let nameOnly = (try? await run(["diff", "--name-only", "HEAD"], in: repoPath)) ?? ""
+        let nameOnly = (try? await run(["diff", "--name-only", "HEAD"], in: repoPath, .read)) ?? ""
         let files = nameOnly
             .split(separator: "\n")
             .map { String($0).trimmingCharacters(in: .whitespaces) }
@@ -413,7 +481,7 @@ struct GitService {
     /// (main/master/develop) for unpushed feature branches and worktrees.
     func commitsAhead(repoPath: String) async -> Int? {
         if let output = try? await run(
-            ["rev-list", "--count", "@{upstream}..HEAD"], in: repoPath
+            ["rev-list", "--count", "@{upstream}..HEAD"], in: repoPath, .read
         ), let count = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return count
         }
@@ -527,50 +595,125 @@ struct GitService {
         return (process.terminationStatus, outData, errBox.data)
     }
 
-    /// Runs a git command and returns stdout.
-    /// - Parameter disableHooks: prepend `-c core.hooksPath=/dev/null` so the
-    ///   command runs no repo-local hooks. Used for destructive host operations
-    ///   (Merge & Finish): a worktree's `.git` points into the main repo, which
-    ///   is mounted writable into the sandbox, so a sandboxed agent could plant
-    ///   `.git/hooks/post-merge` that would otherwise execute on the host the
-    ///   moment the user clicks Merge & Finish.
-    @discardableResult
-    private func run(_ args: [String], in directory: String, disableHooks: Bool = false) async throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = disableHooks ? ["-c", "core.hooksPath=/dev/null"] + args : args
-        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+    /// What a git call may change.
+    private enum GitAccess {
+        /// Nothing, and it has no network either.
+        case read
+        /// Adds objects to the repository, for `merge-tree`.
+        case readObjects
+        /// The repository itself.
+        case change
+        /// Also its files.
+        case checkout
+        /// The repository, and a worktree that is made or deleted.
+        case worktree(String)
+    }
 
-        let stdout = Pipe()
-        let stderr = Pipe()
+    /// The git that `/usr/bin/git` stands for. That one wants to write down
+    /// where it is, and says so when it can't.
+    private static let git: String = {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "git"]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "/usr/bin/git" }
+        let found = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        process.waitUntilExit()
+        return FileManager.default.isExecutableFile(atPath: found) ? found : "/usr/bin/git"
+    }()
+
+    /// An app started from the Finder does not have Homebrew's programs, such
+    /// as `git-lfs`.
+    private var searchPath: String {
+        (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin"
+    }
+
+    @discardableResult
+    private func start(
+        _ program: String, _ arguments: [String], in directory: String, variables: [String: String] = [:]
+    ) throws -> (status: Int32, stdout: String, stderr: String) {
+        let process = Process(), stdout = Pipe(), stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        process.environment = ProcessInfo.processInfo.environment.merging(["HOME": home]) { $1 }.merging(variables) { $1 }
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
-
         let result = try GitService.runProcess(process, stdout: stdout, stderr: stderr)
+        return (
+            result.status, String(data: result.stdout, encoding: .utf8) ?? "",
+            String(data: result.stderr, encoding: .utf8) ?? "Unknown error")
+    }
+
+    /// Runs a git command and returns stdout.
+    @discardableResult
+    private func run(_ args: [String], in directory: String, _ access: GitAccess) async throws -> String {
+        let result = try await confined(args, in: directory, access)
         if result.status != 0 {
-            let errStr = String(data: result.stderr, encoding: .utf8) ?? "Unknown error"
-            throw GitError.commandFailed("git \(args.joined(separator: " ")): \(errStr)")
+            throw GitError.commandFailed("git \(args.joined(separator: " ")): \(result.stderr)")
         }
-        return String(data: result.stdout, encoding: .utf8) ?? ""
+        return result.stdout
     }
 
     /// Like `run`, but returns the exit status and stdout instead of throwing on
     /// a non-zero exit. Needed for commands that signal a meaningful result via
     /// exit code — e.g. `git merge-tree` returns 1 with the conflict list on
     /// stdout, which `run` would discard while throwing.
-    private func runAllowingFailure(_ args: [String], in directory: String) async throws -> (status: Int32, stdout: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+    private func runAllowingFailure(_ args: [String], in directory: String, _ access: GitAccess) async throws -> (status: Int32, stdout: String) {
+        let result = try await confined(args, in: directory, access)
+        return (result.status, result.stdout)
+    }
 
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
+    private func confined(
+        _ args: [String], in directory: String, _ access: GitAccess
+    ) async throws -> (status: Int32, stdout: String, stderr: String) {
+        let temporary = SandboxRules.ownTemporary("git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(atPath: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(atPath: temporary) }
 
-        let result = try GitService.runProcess(process, stdout: stdout, stderr: stderr)
-        return (result.status, String(data: result.stdout, encoding: .utf8) ?? "")
+        let place = SandboxRules.git(of: directory)
+        var repository = [place.folder].compactMap { $0 }
+        if case .read = access {} else if repository.isEmpty {
+            // A bare one, a submodule, or one whose folder is elsewhere.
+            repository = [try await gitCommonDir(path: directory)]
+        }
+        /// Not if it is a link, which an agent can have made.
+        func inside(_ names: String...) -> [String] {
+            repository.flatMap { folder in names.map { SandboxBackend.realResolvedPath(folder) + "/" + $0 } }
+                .filter { SandboxBackend.realResolvedPath($0) == $0 }
+        }
+        var profile = SandboxProfile(temporary: [temporary], network: .none)
+        switch access {
+        // Git LFS keeps files there, also when it only compares them.
+        case .read: profile.writable = inside("lfs")
+        case .readObjects: profile.writable = inside("lfs", "objects")
+        case .change: profile.writable = repository
+        case .checkout:
+            let root = ((place.pointer ?? place.folder) as NSString?)?.deletingLastPathComponent ?? directory
+            profile.writable = repository + [root]
+            // For large files that are not here yet.
+            profile.network = .internet
+        case .worktree(let path):
+            profile.writable = repository
+            profile.temporary.append(path)
+            profile.network = .internet
+        }
+        profile.hidden = SandboxRules.hiddenFromGit(
+            home: home, added: hidden, needed: [directory] + repository + profile.writable + profile.temporary)
+
+        var variables = [
+            "TMPDIR": temporary, "PATH": searchPath, "GIT_TERMINAL_PROMPT": "0",
+            // A private one that can't be fetched stays a pointer.
+            "GIT_LFS_SKIP_DOWNLOAD_ERRORS": "1",
+        ]
+        if case .read = access { variables["GIT_OPTIONAL_LOCKS"] = "0" }
+        return try start(
+            sandbox, SandboxProfile.arguments(text: profile.text) + ["/usr/bin/env"] + SandboxRules.dropped.flatMap { ["-u", $0] }
+                + [Self.git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] + args,
+            in: directory, variables: variables)
     }
 
     /// Resolves the `gh` CLI path, checking common Homebrew and system locations.
@@ -589,22 +732,17 @@ struct GitService {
         guard let ghPath = GitService.ghPath else {
             throw GitError.commandFailed("gh CLI not found")
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: ghPath)
-        process.arguments = args
-        process.currentDirectoryURL = URL(fileURLWithPath: directory)
-
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-
-        let result = try GitService.runProcess(process, stdout: stdout, stderr: stderr)
+        // It asks git about the repository.
+        let count = ProcessInfo.processInfo.environment["GIT_CONFIG_COUNT"].flatMap(Int.init) ?? 0
+        let result = try start(ghPath, args, in: directory, variables: [
+            "GIT_CONFIG_COUNT": "\(count + 2)",
+            "GIT_CONFIG_KEY_\(count)": "core.hooksPath", "GIT_CONFIG_VALUE_\(count)": "/dev/null",
+            "GIT_CONFIG_KEY_\(count + 1)": "core.fsmonitor", "GIT_CONFIG_VALUE_\(count + 1)": "false",
+        ])
         if result.status != 0 {
-            let errStr = String(data: result.stderr, encoding: .utf8) ?? "Unknown error"
-            throw GitError.commandFailed("gh \(args.joined(separator: " ")): \(errStr)")
+            throw GitError.commandFailed("gh \(args.joined(separator: " ")): \(result.stderr)")
         }
-        return String(data: result.stdout, encoding: .utf8) ?? ""
+        return result.stdout
     }
 
     /// Parses `git worktree list --porcelain` output into structured data.

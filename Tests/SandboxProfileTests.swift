@@ -136,6 +136,8 @@ struct SandboxProfileTests {
         let real = SandboxRules.temporary()
         #expect(real.writable.contains("/private/tmp"))
         #expect(real.exceptPrefixes.contains("/private/tmp/claude-"))
+        // Canopy signs merges in there, with settings that nobody else may write.
+        #expect(real.exceptPrefixes.contains { SandboxRules.ownTemporary("x").hasPrefix($0) })
         #expect(real.exceptPrefixes.contains { $0.hasPrefix("/private/var/folders/") && $0.hasSuffix("/T/xcrun_db") })
     }
 

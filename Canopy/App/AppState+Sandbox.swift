@@ -172,7 +172,7 @@ extension AppState {
             until: end, home: knownEnvironment.home, deadline: 10)
         let lines = answer.components(separatedBy: "\n").drop { $0 != begin }.dropFirst().prefix { $0 != end }
         return (
-            lines.first.flatMap(SandboxRules.sshSocket),
+            lines.first,
             lines.dropFirst().first { $0.wholeMatch(of: #/[A-Za-z0-9_.-]{20,}/#) != nil })
     }
 

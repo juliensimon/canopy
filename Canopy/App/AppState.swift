@@ -126,7 +126,7 @@ final class AppState: ObservableObject {
     /// nobody has checked that no other Claude is in it.
     var guessedConversations: Set<UUID> = []
 
-    private let git = GitService()
+    var git: GitService { GitService(hidden: settings.sandboxHidden + projects.flatMap(\.sandboxHidden)) }
 
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
     let configDir: String
