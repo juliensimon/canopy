@@ -21,7 +21,7 @@ struct WorktreeSheet: View {
     @State private var errorMessage: String?
     @State private var isCreating = false
 
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     init(preselectedProjectId: UUID? = nil) {
         self.preselectedProjectId = preselectedProjectId
@@ -39,6 +39,9 @@ struct WorktreeSheet: View {
 
     private var agent: AgentKind { chosen.wrappedValue.agent }
 
+    private var inheritedSandbox: SandboxChoice {
+        appState.settings.sandboxChoice(for: agent, in: selectedProject)
+    }
     private var sandbox: SandboxBackend {
         chosen.wrappedValue.effectiveSandbox(project: selectedProject, settings: appState.settings)
     }
@@ -198,8 +201,9 @@ struct WorktreeSheet: View {
                         }
                     }
                 )) {
-                    Text("Use project default").tag(SandboxBackend?.none)
+                    Text("Use project default (\(SandboxBackendUI.name(of: inheritedSandbox)))").tag(SandboxBackend?.none)
                     Text(SandboxBackend.off.displayName).tag(SandboxBackend?.some(.off))
+                    Text(SandboxBackend.canopy.displayName).tag(SandboxBackend?.some(.canopy))
                     Group {
                         Text(SandboxBackend.claudeNative.displayName).tag(SandboxBackend?.some(.claudeNative))
                         Text("\(SandboxBackend.dockerSbx.displayName) — legacy, no session resume").tag(SandboxBackend?.some(.dockerSbx))
@@ -211,14 +215,11 @@ struct WorktreeSheet: View {
                 .disabled(checkingSandbox)
                 // The caveats belong where the choice is made, not only in
                 // Settings -- this picker is the per-session one.
-                if agent != .claude, problem == nil {
-                    Text("Sandboxes are not available for \(agent.displayName) yet. \(SandboxBackendUI.description(for: .off, agent: agent))")
+                if problem == nil {
+                    Text(SandboxBackendUI.description(for: chosen.wrappedValue.sandbox.map { SandboxChoice($0) } ?? inheritedSandbox, agent: agent))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                } else if let backend = chosen.wrappedValue.sandbox, problem == nil {
-                    Text(SandboxBackendUI.description(for: backend))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let problem, !sandbox.supports(agent) {
                     Text(problem)

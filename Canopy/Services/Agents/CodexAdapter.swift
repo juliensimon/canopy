@@ -62,4 +62,41 @@ struct CodexAdapter: AgentAdapter {
         case .resume(let id): line(launcher, "resume \(id)", server, flags)
         }
     }
+
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let folder = environment.folder(.codex)
+        return AgentFiles(
+            state: [folder],
+            protected: [
+                "config.toml", "managed_config.toml", ".env", "hooks.json", "hooks", "prompts", "skills", "plugins", ".tmp",
+                "rules", "agents", "AGENTS.md", "AGENTS.override.md", "environments.toml", "themes", "automations", "memories",
+                // Comes with the instructions for each model.
+                "models_cache.json",
+                // Codex itself, and what every open session finds its programs with.
+                "packages", "app-server-daemon", "app-server-control", "shell_snapshots", "tmp",
+            ].map(folder.appendingPath),
+            worktrees: [folder.appendingPath("worktrees")],
+            data: ["sessions", "archived_sessions", "log"],
+            credentials: ["auth.json", ".credentials.json"].map(folder.appendingPath))
+    }
+
+    /// Its own sandbox cannot start inside another, and then every command
+    /// fails. And it asks whether to trust a new folder, saves the answer in
+    /// its settings, and cannot go on when it may not change them. Only this
+    /// form of the setting answers it.
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        let own = flag(["--sandbox", "-s", "--full-auto"], in: flags) ?? (flags.contains("sandbox_mode") ? "sandbox_mode" : nil)
+        if let own {
+            return .refuse("Codex can't use its own sandbox inside Canopy's. Remove \(own) from this session's Codex flags, or turn Canopy's sandbox off for it.")
+        }
+        func quoted(_ text: String) -> String {
+            "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        let trust = folders.map { #"\#(quoted($0))={trust_level="trusted"}"# }.joined(separator: ",")
+        return .run(
+            flags: line(
+                "-c " + SandboxBackend.shellSingleQuoted(#"sandbox_mode="danger-full-access""#),
+                "-c " + SandboxBackend.shellSingleQuoted("projects={\(trust)}"), flags),
+            environment: [:])
+    }
 }

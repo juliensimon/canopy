@@ -218,14 +218,14 @@ struct SettingsTests {
 
     // MARK: - Sandbox (Apple container backend)
 
-    /// The full golden command. Structure, in order:
-    /// 1. Host-side guards so fresh machines (no ~/.claude yet) can mount.
-    /// 2. `container run` with env propagated: the runtime forces TERM=xterm
+    /// The full golden command, as Settings shows it. A session's has its
+    /// mounts in a script (see ContainerMountsTests). Structure, in order:
+    /// 1. `container run` with env propagated: the runtime forces TERM=xterm
     ///    and strips COLORTERM/LANG, which degrades Claude Code's renderer;
     ///    slim images only ship the C.UTF-8 locale. DISABLE_AUTOUPDATER stops
     ///    claude self-updating into the ephemeral container layer every run.
-    /// 3. Worktree mounted at its host path + ~/.claude state mounts.
-    /// 4. A sh wrapper that waits for the container PTY to receive its real
+    /// 2. Worktree mounted at its host path.
+    /// 3. A sh wrapper that waits for the container PTY to receive its real
     ///    window size before exec'ing claude (it briefly reads 0x0 at start,
     ///    making claude lay out for 80 columns and garble the terminal), and
     ///    forwards externally appended args (--resume) to claude via "$@".
@@ -233,7 +233,7 @@ struct SettingsTests {
         var settings = CanopySettings()
         settings.sandboxBackend = .appleContainer
         settings.containerImage = "canopy-claude"
-        #expect(settings.claudeCommand == #"mkdir -p "$HOME/.claude"; [ -f "$HOME/.claude.json" ] || printf '{}' > "$HOME/.claude.json"; [ -f "$HOME/.gitconfig" ] || touch "$HOME/.gitconfig"; container run -it --rm --env TERM=xterm-256color --env COLORTERM=truecolor --env LANG=C.UTF-8 --env LC_ALL=C.UTF-8 --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 --volume "$PWD":"$PWD" --volume "$HOME/.claude":/root/.claude --volume "$HOME/.claude.json":/root/.claude.json --volume "$HOME/.gitconfig":/root/.gitconfig:ro --workdir "$PWD" 'canopy-claude' sh -c 'i=0; while [ "$(stty size 2>/dev/null)" = "0 0" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; exec claude --permission-mode auto "$@"' claude"#)
+        #expect(settings.claudeCommand == #"container run -it --rm --env TERM=xterm-256color --env COLORTERM=truecolor --env LANG=C.UTF-8 --env LC_ALL=C.UTF-8 --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 --volume "$PWD":"$PWD" --workdir "$PWD" 'canopy-claude' sh -c 'i=0; while [ "$(stty size 2>/dev/null)" = "0 0" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; exec claude --permission-mode auto "$@"' claude"#)
     }
 
     @Test func claudeCommandQuotesImageAsSingleToken() {
@@ -245,25 +245,9 @@ struct SettingsTests {
         #expect(settings.claudeCommand.contains(#" 'registry.example.com/team/image:v1' sh -c"#))
     }
 
-    @Test func claudeCommandAppleContainerExtraMountsResolveSymlinks() throws {
-        // The extra mount is the worktree's MAIN repo (its .git file points
-        // there). git records the RESOLVED path, so /tmp must mount as
-        // /private/tmp or the in-container lookup fails.
-        let dir = "/tmp/canopy-mount-test-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-
-        let backend = SandboxBackend.appleContainer
-        let command = backend.claudeCommand(
-            claudeFlags: "", sbxFlags: "", containerImage: "img", containerFlags: "",
-            extraMountPaths: [dir], disableAltScreen: true
-        )
-        #expect(command.contains("--volume '/private\(dir):/private\(dir)'"))
-    }
-
     @Test func unsafeContainerWorkingDirectories() {
-        // $HOME (or an ancestor) overlaps the ~/.claude mounts: the workdir
-        // mount is silently dropped or the VM hangs.
+        // $HOME (or an ancestor) would hand over everything the sandbox is
+        // there to keep back.
         #expect(SandboxBackend.isUnsafeContainerWorkingDirectory("/Users/x", home: "/Users/x"))
         #expect(SandboxBackend.isUnsafeContainerWorkingDirectory("/Users", home: "/Users/x"))
         #expect(SandboxBackend.isUnsafeContainerWorkingDirectory("/", home: "/Users/x"))
@@ -421,7 +405,7 @@ struct SettingsTests {
             claudeFlags: "--permission-mode auto", sbxFlags: "",
             containerImage: "", containerFlags: "", disableAltScreen: false
         )
-        #expect(command == #"claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}' --permission-mode auto"#)
+        #expect(command == #"claude --settings '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}' --permission-mode auto"#)
     }
 
     /// Malformed JSON makes claude exit at startup with an error the user
@@ -440,6 +424,8 @@ struct SettingsTests {
         )
         let sandbox = try #require(parsed["sandbox"] as? [String: Any])
         #expect(sandbox["enabled"] as? Bool == true)
+        // Without it Claude only warns, and goes on without a sandbox.
+        #expect(sandbox["failIfUnavailable"] as? Bool == true)
     }
 
     /// Session JSONLs stay on the host, so --resume must be appended. This is
@@ -626,6 +612,8 @@ struct SettingsTests {
         )
         let sandbox = try #require(parsed["sandbox"] as? [String: Any])
         #expect(sandbox["enabled"] as? Bool == true)
+        // Without it Claude only warns, and goes on without a sandbox.
+        #expect(sandbox["failIfUnavailable"] as? Bool == true)
         #expect(sandbox["allowUnsandboxedCommands"] as? Bool == false)
     }
 

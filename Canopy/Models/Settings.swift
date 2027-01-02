@@ -5,6 +5,9 @@ import Foundation
 enum SandboxBackend: String, Codable {
     /// No isolation -- claude runs directly on the host.
     case off
+    /// The whole agent, any of the five, in a macOS sandbox with a profile that
+    /// Canopy writes. See `SandboxProfile`.
+    case canopy
     /// Docker Sandboxes microVM (`sbx run`). Requires Docker Desktop.
     case dockerSbx
     /// Apple's `container` runtime -- one lightweight VM per container.
@@ -36,8 +39,12 @@ enum SandboxBackend: String, Codable {
     /// to merge from the user's own settings; this key is the difference
     /// between "sandboxed" and "sandboxed unless the agent asks nicely", and
     /// the user picked a sandbox.
+    ///
+    /// Canopy's own folder is closed as well: the sign-ins of other sessions
+    /// are in it. The second key is for Claude's Read tool, which that sandbox
+    /// is not around.
     private var sandboxSettingsJSON: String {
-        #"{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false}}"#
+        #"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}"#
     }
 
     /// Runs the agent in a virtual machine, which brings its own copy of it.
@@ -49,6 +56,7 @@ enum SandboxBackend: String, Codable {
     var displayName: String {
         switch self {
         case .off: return "Off"
+        case .canopy: return "Canopy sandbox"
         case .claudeNative: return "Claude sandbox (Bash only)"
         case .dockerSbx: return "Docker Sandbox (sbx)"
         case .appleContainer: return "Apple container"
@@ -63,7 +71,7 @@ enum SandboxBackend: String, Codable {
     /// `.appleContainer` does not -- it writes its registry entry into the
     /// bind-mounted host ~/.claude, but the pid is a guest-namespace pid.
     /// `.dockerSbx` shares nothing of ~/.claude at all.
-    var reportsToHostAgentRegistry: Bool { self == .off || self == .claudeNative }
+    var reportsToHostAgentRegistry: Bool { !usesVM }
 
     /// Whether the registry entry this backend writes can be trusted to say
     /// *which conversation* a session is running.
@@ -95,15 +103,13 @@ enum SandboxBackend: String, Codable {
     ///   `sbx run --name <name> claude -- [claude-flags]`.
     ///   The `--` is always included so flags appended later (like `--resume`)
     ///   are passed to claude, not to sbx.
-    /// - `.appleContainer`: host-side guards, then
-    ///   `container run ... [container-flags] <image> sh -c '<settle>; exec claude [claude-flags] "$@"' claude`.
-    ///   `"$PWD"` / `"$HOME"` are expanded by the shell the command is typed
-    ///   into, which already runs in the worktree. The worktree is mounted at
-    ///   its host path so session JSONLs land in the same
-    ///   `~/.claude/projects/<munged-cwd>` directory as unsandboxed runs.
-    ///   Details that exist for a reason:
-    ///   - The guards create `~/.claude`/`~/.claude.json` so the mounts don't
-    ///     fail on machines that never ran claude on the host.
+    /// - `.appleContainer`:
+    ///   `<container run ...> [container-flags] <image> sh -c '<settle>; exec claude [claude-flags] "$@"' claude`.
+    ///   The first part is a script that `prepareContainer` writes, because
+    ///   the mounts (see `ContainerMounts`) are too long to type into a
+    ///   terminal. The worktree is mounted at its host path so session JSONLs
+    ///   land in the same `~/.claude/projects/<munged-cwd>` directory as
+    ///   unsandboxed runs. Details that exist for a reason:
     ///   - `--env`: the runtime forces TERM=xterm and strips COLORTERM/LANG,
     ///     degrading Claude Code's renderer; slim images only ship C.UTF-8.
     ///     DISABLE_AUTOUPDATER stops claude re-downloading updates into the
@@ -115,18 +121,19 @@ enum SandboxBackend: String, Codable {
     ///     trailing `claude` word is $0.
     ///   - With an empty image the command still targets `container run` --
     ///     it fails loudly rather than silently dropping isolation.
-    /// `extraMountPaths`: additional host paths mounted at themselves.
-    /// Used to mount the project's MAIN repository into worktree sessions --
-    /// a worktree's `.git` file points at the main repo, so without that
-    /// mount every git operation inside the container fails.
+    /// `extraMountPaths`: additional host paths for `.dockerSbx`, mounted at
+    /// themselves. Used to mount the project's MAIN repository into worktree
+    /// sessions -- a worktree's `.git` file points at the main repo, so without
+    /// that mount every git operation inside the sandbox fails.
     /// `disableAltScreen`: containers don't inherit the host PTY environment,
     /// so the alternate-screen opt-out (see `CanopySettings.disableAltScreen`)
     /// must be injected as a `--env` flag here.
-    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool, vmName: String? = nil) -> String {
+    func claudeCommand(claudeFlags: String, sbxFlags: String, containerImage: String, containerFlags: String, extraMountPaths: [String] = [], disableAltScreen: Bool, vmName: String? = nil, containerScript: String? = nil) -> String {
         var parts: [String]
         let flags = claudeFlags.trimmingCharacters(in: .whitespaces)
         switch self {
-        case .off:
+        case .off, .canopy:
+            // `launchPlan` puts Canopy's sandbox in front.
             parts = ["claude"]
         case .claudeNative:
             // --settings takes inline JSON as well as a path (verified on
@@ -142,7 +149,11 @@ enum SandboxBackend: String, Codable {
             // would fight their configuration.
             //
             // One shell token: the blob contains {, } and " and must not split.
-            parts = ["claude", "--settings", Self.shellSingleQuoted(sandboxSettingsJSON)]
+            // First, because after a lone `--` in the person's flags it would be
+            // text for Claude. A second `--settings` would count instead of this
+            // one, so `launchPlan` refuses that.
+            return ["claude", "--settings", Self.shellSingleQuoted(sandboxSettingsJSON), flags]
+                .filter { !$0.isEmpty }.joined(separator: " ")
         case .dockerSbx:
             let sbx = sbxFlags.trimmingCharacters(in: .whitespaces)
             var workspaces = extraMountPaths
@@ -177,31 +188,8 @@ enum SandboxBackend: String, Codable {
             // Everything after this reaches claude, not sbx.
             parts.append("--")
         case .appleContainer:
-            var run = #"mkdir -p "$HOME/.claude"; [ -f "$HOME/.claude.json" ] || printf '{}' > "$HOME/.claude.json"; [ -f "$HOME/.gitconfig" ] || touch "$HOME/.gitconfig"; container run -it --rm --env TERM=xterm-256color --env COLORTERM=truecolor --env LANG=C.UTF-8 --env LC_ALL=C.UTF-8 --env DISABLE_AUTOUPDATER=1"#
-            if disableAltScreen {
-                run += " --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
-            }
-            if let vmName {
-                run += " --name \(vmName)"
-            }
-            run += #" --volume "$PWD":"$PWD""#
-            for path in extraMountPaths {
-                // Mount the path git recorded: macOS /tmp-style symlinks must
-                // resolve or the in-container path won't match .git contents.
-                let resolved = Self.realResolvedPath(path)
-                if !resolved.isEmpty {
-                    // Single quotes: in double ones a folder named `$(…)`
-                    // would be run by the shell this is typed into.
-                    run += " --volume \(Self.shellSingleQuoted("\(resolved):\(resolved)"))"
-                }
-            }
-            // .gitconfig is read-only: a sandboxed agent writing an alias or
-            // core.hooksPath there would execute on the HOST the next time
-            // the user runs git. The other mounts must stay writable
-            // (sessions land in ~/.claude; worktree commits write objects
-            // into the main repo's .git).
-            run += #" --volume "$HOME/.claude":/root/.claude --volume "$HOME/.claude.json":/root/.claude.json --volume "$HOME/.gitconfig":/root/.gitconfig:ro --workdir "$PWD""#
-            parts = [run]
+            parts = [containerScript.map { "/bin/sh " + Self.shellSingleQuoted($0) }
+                ?? Self.containerRun(disableAltScreen: disableAltScreen, vmName: vmName)]
             let extra = containerFlags.trimmingCharacters(in: .whitespaces)
             if !extra.isEmpty {
                 parts.append(extra)
@@ -224,6 +212,21 @@ enum SandboxBackend: String, Codable {
             parts.append(flags)
         }
         return parts.joined(separator: " ")
+    }
+
+    /// The part of the container's command before the person's own flags.
+    /// - Parameter mounts: nil for showing the command without a session. The
+    ///   shell then fills in the folder, and Claude's own are left out.
+    static func containerRun(disableAltScreen: Bool, vmName: String?, folder: String? = nil, mounts: [ContainerMounts.Mount]? = nil) -> String {
+        var run = "container run -it --rm --env TERM=xterm-256color --env COLORTERM=truecolor --env LANG=C.UTF-8 --env LC_ALL=C.UTF-8 --env DISABLE_AUTOUPDATER=1"
+        if disableAltScreen {
+            run += " --env CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
+        }
+        if let vmName {
+            run += " --name \(vmName)"
+        }
+        run += " " + (mounts?.map(\.argument).joined(separator: " ") ?? #"--volume "$PWD":"$PWD""#)
+        return run + " --workdir " + (folder.map(shellSingleQuoted) ?? #""$PWD""#)
     }
 
     /// What the Docker sandbox for a folder is called. It comes from the folder
@@ -360,7 +363,8 @@ struct CanopySettings: SavedValue {
     /// Whether to check GitHub for a newer Canopy release on launch (rate-limited to once per day).
     var checkForUpdatesOnLaunch: Bool
 
-    /// Which sandbox backend (if any) Claude Code sessions run inside.
+    /// Which sandbox backend (if any) Claude Code sessions run inside. Saved
+    /// under the name it had when there was only Claude.
     var sandboxChoice: SandboxChoice
 
     var sandboxBackend: SandboxBackend {
@@ -370,6 +374,13 @@ struct CanopySettings: SavedValue {
 
     /// Set when the saved sandbox is not one this version can run.
     var unknownSandbox: String? { sandboxChoice.unknownName }
+
+    /// The sandbox of all agents but Claude.
+    var otherAgentsSandbox = SandboxChoice(.canopy)
+
+    /// More that agents in Canopy's sandbox may change, and may not even read.
+    var sandboxWritable: [String] = []
+    var sandboxHidden: [String] = []
 
     /// Additional flags passed to `sbx run` (e.g. "--memory 8g").
     var sbxFlags: String
@@ -431,6 +442,7 @@ struct CanopySettings: SavedValue {
         case autoStartClaude, defaultAgent, agentFlags, confirmBeforeClosing, idePath, terminalPath
         case notifyOnFinish, notifyOnNeedsInput, disableAltScreen, checkForUpdatesOnLaunch
         case sandboxChoice = "sandboxBackend"
+        case otherAgentsSandbox, sandboxWritable, sandboxHidden
         case sbxFlags, containerImage, containerFlags, ghPath, sbxPath, containerPath
     }
 
@@ -448,14 +460,15 @@ struct CanopySettings: SavedValue {
     static var afterLosingEverything: CanopySettings {
         var settings = CanopySettings()
         settings.sandboxChoice = .unreadable
+        settings.otherAgentsSandbox = .unreadable
         return settings
     }
 
     /// The lost save may be the one that turned the sandbox on.
     var asBackup: CanopySettings {
-        guard sandboxBackend == .off else { return self }
         var settings = self
-        settings.sandboxChoice = .unreadable
+        if sandboxBackend == .off { settings.sandboxChoice = .unreadable }
+        if otherAgentsSandbox.backend == .off { settings.otherAgentsSandbox = .unreadable }
         return settings
     }
 
@@ -504,7 +517,26 @@ struct CanopySettings: SavedValue {
                 lost += 1
             }
         }
+        if let choice: SandboxChoice = read(.otherAgentsSandbox) {
+            otherAgentsSandbox = choice
+            if choice == .unreadable { lost += 1 }
+        }
+        sandboxWritable = read(.sandboxWritable) ?? []
+        let lostBefore = lost
+        sandboxHidden = read(.sandboxHidden) ?? []
+        if lost > lostBefore {
+            // Agents could read what was hidden from them.
+            if sandboxBackend == .canopy { sandboxChoice = .unreadable }
+            if otherAgentsSandbox.backend == .canopy { otherAgentsSandbox = .unreadable }
+        }
         lostPieces = lost
+    }
+
+    /// The sandbox of an agent's tabs that have no choice of their own.
+    func sandboxChoice(for agent: AgentKind, in project: Project?) -> SandboxChoice {
+        agent == .claude
+            ? project?.sandboxChoice ?? sandboxChoice
+            : project?.otherAgentsSandbox ?? otherAgentsSandbox
     }
 
     /// The full command sent to the terminal when auto-starting.

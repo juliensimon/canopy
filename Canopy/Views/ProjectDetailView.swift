@@ -17,7 +17,7 @@ struct ProjectDetailView: View {
     @State private var openPRs: [GitPRInfo] = []
     @State private var worktreeDiffStats: [String: GitDiffStat] = [:]
     @State private var worktreeCollisions: [String: WorktreeCollisionReport] = [:]
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     var projectSessions: [SessionInfo] {
         appState.sessions.filter { $0.projectId == project.id }
@@ -463,9 +463,9 @@ struct ProjectDetailView: View {
             } else {
                 // A click opens it with the project's agent.
                 Menu {
-                    ForEach(AgentChoice.all(in: appState.agentEnvironment, sandbox: sandbox)) { choice in
+                    ForEach(AgentChoice.all(in: appState.agentEnvironment, sandbox: sandbox(for: .claude))) { choice in
                         Button("Open with \(choice.label)") { resumeWorktree(wt, agent: choice.kind) }
-                            .disabled(!choice.canBeChosen || !sandbox.supports(choice.kind))
+                            .disabled(!choice.canBeChosen || !sandbox(for: choice.kind).supports(choice.kind))
                     }
                 } label: {
                     Label("Open", systemImage: "play.circle")
@@ -509,8 +509,8 @@ struct ProjectDetailView: View {
         )
     }
 
-    private var sandbox: SandboxBackend {
-        (project.sandboxChoice ?? appState.settings.sandboxChoice).backend ?? .off
+    private func sandbox(for agent: AgentKind) -> SandboxBackend {
+        appState.settings.sandboxChoice(for: agent, in: project).backend ?? .off
     }
 
     /// Worktrees that don't have an active session yet.

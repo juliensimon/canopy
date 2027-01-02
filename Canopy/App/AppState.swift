@@ -126,10 +126,22 @@ final class AppState: ObservableObject {
     /// nobody has checked that no other Claude is in it.
     var guessedConversations: Set<UUID> = []
 
-    private let git = GitService()
+    var git: GitService { GitService(hidden: settings.sandboxHidden + projects.flatMap(\.sandboxHidden)) }
 
     /// Injected config directory for persistence. Defaults to ~/.config/canopy.
-    private let configDir: String
+    let configDir: String
+
+    /// Why Canopy's sandbox cannot be used on this Mac, asked before the first
+    /// sandboxed session starts and again after a failure.
+    lazy var proveSandbox: () async -> String? = { [sandboxRoot] in
+        await SandboxProof.failure(in: sandboxRoot.appendingPath("proof-\(ProcessInfo.processInfo.processIdentifier)"))
+    }
+    var isSandboxProven = false
+
+    /// A sign-in for Claude in Canopy's sandbox, which closes the Keychain. One
+    /// for each folder of settings, so that a test never finds the person's.
+    var secretPipes: [UUID: SecretPipe] = [:]
+    lazy var claudeToken: any SecretStore = KeychainItem(service: "Canopy: Claude in the sandbox", account: configDir)
 
     static var defaultConfigDir: String {
         (NSHomeDirectory() as NSString).appendingPathComponent(".config/canopy")
@@ -141,6 +153,7 @@ final class AppState: ObservableObject {
         usage = UsageService(cachePath: (resolvedConfigDir as NSString).appendingPathComponent("v2/usage-cache.json"))
         self.settings = CanopySettings()
         if let saved = load(settingsFile) { settings = saved }
+        removeGitHubSignIns()
         installKeyboardShortcutObservers()
     }
 
@@ -691,6 +704,8 @@ final class AppState: ObservableObject {
     func stopAllSessions() {
         for session in terminalSessions.values { session.stop() }
         for session in splitTerminalSessions.values { session.stop() }
+        for id in secretPipes.keys { closePipe(of: id) }
+        removeGitHubSignIns()
     }
 
     // MARK: - Update Checking
@@ -992,6 +1007,7 @@ final class AppState: ObservableObject {
         }
         terminalSessions[id]?.stop()
         terminalSessions.removeValue(forKey: id)
+        removeSandbox(of: id)
         closeSplitTerminal(for: id)
         sessionDiffStats.removeValue(forKey: id)
         sessionCommitsAhead.removeValue(forKey: id)
@@ -1218,6 +1234,13 @@ final class AppState: ObservableObject {
         didLoadSessions = true
         guard let decoded = load(sessionsFile)?.elements else { return }
         sessions = decoded
+        if sessions.contains(where: { $0.realDirectory == nil }) {
+            for i in sessions.indices where sessions[i].realDirectory == nil {
+                sessions[i].realDirectory = SandboxBackend.realResolvedPath(sessions[i].workingDirectory)
+            }
+            // Before any agent runs that could change where it leads.
+            saveSessions()
+        }
         // Fill in missing Claude session IDs from disk -- never overwrite one
         // we already have. An established id is user data: the newest-mtime
         // heuristic cannot tell which conversation belongs to which tab, so an
@@ -1266,6 +1289,9 @@ struct SessionInfo: Identifiable, Codable {
     let id: UUID
     var name: String
     let workingDirectory: String
+    /// Where the folder led when the tab was made. An agent in a folder around
+    /// it could put a link there, and a sandbox would open what it leads to.
+    var realDirectory: String?
     let createdAt: Date
 
     // Phase 2: worktree-backed session info
@@ -1330,7 +1356,7 @@ struct SessionInfo: Identifiable, Codable {
     var unknownSandbox: String? { sandboxChoice?.unknownName }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, workingDirectory, createdAt, projectId, branchName, worktreePath
+        case id, name, workingDirectory, realDirectory, createdAt, projectId, branchName, worktreePath
         case agent, agentSessionId, agentFlags, baseBranch
         case sandboxChoice = "sandboxBackend"
     }
@@ -1346,6 +1372,7 @@ struct SessionInfo: Identifiable, Codable {
         id = try container.decode(UUID.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        realDirectory = try container.decodeIfPresent(String.self, forKey: .realDirectory)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
         branchName = try container.decodeIfPresent(String.self, forKey: .branchName)
@@ -1387,6 +1414,7 @@ struct SessionInfo: Identifiable, Codable {
         self.id = id
         self.name = name
         self.workingDirectory = workingDirectory
+        self.realDirectory = SandboxBackend.realResolvedPath(workingDirectory)
         self.projectId = projectId
         self.branchName = branchName
         self.worktreePath = worktreePath

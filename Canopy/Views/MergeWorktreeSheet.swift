@@ -29,7 +29,7 @@ struct MergeWorktreeSheet: View {
     @State private var deleteBranch = true
     @State private var isCleaningUp = false
 
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     private var hasCollisions: Bool { !(collision?.isEmpty ?? true) }
 

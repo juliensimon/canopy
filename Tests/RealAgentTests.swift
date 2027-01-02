@@ -11,6 +11,7 @@ import SwiftTerm
 ///     CANOPY_REAL_AGENTS=1 swift test --filter RealAgentTests
 ///     CANOPY_REAL_AGENTS=vibe,codex swift test --filter RealAgentTests
 ///
+/// `CANOPY_SANDBOX=1` does the same in Canopy's sandbox.
 /// `CANOPY_TRACE=1` prints each step, `CANOPY_KEEP=1` leaves the homes behind.
 @Suite("Real agents", .enabled(if: ProcessInfo.processInfo.environment["CANOPY_REAL_AGENTS"] != nil))
 @MainActor
@@ -20,6 +21,7 @@ struct RealAgentTests {
         let named = AgentKind.all.filter { names.contains($0.rawValue) }
         return named.isEmpty ? AgentKind.all : named
     }()
+    private nonisolated static let isSandboxed = ProcessInfo.processInfo.environment["CANOPY_SANDBOX"] != nil
     private static let isTraced = ProcessInfo.processInfo.environment["CANOPY_TRACE"] != nil
 
     private struct Setup {
@@ -62,7 +64,13 @@ struct RealAgentTests {
         case .vibe:
             return Setup(
                 flags: "--trust", restart: "/clear", variables: ["VIBE_HOME": home + "/vibe"],
-                files: ["vibe/config.toml": """
+                files: [
+                    // With a plugin of the person's. Vibe copies what it runs.
+                    "vibe/plugins/hello/plugin.json": #"""
+                        {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "hello", "version": "1.0.0", "description": "Says hello"}
+                        """#,
+                    "vibe/plugins/hello/skills/hello/SKILL.md": "---\nname: hello\ndescription: Says hello\n---\nSay hello.\n",
+                    "vibe/config.toml": """
                 active_model = "fake"
                 enable_update_checks = false
                 enable_telemetry = false
@@ -158,7 +166,12 @@ struct RealAgentTests {
     }
 
     @Test(arguments: chosen) func wholeLife(kind: AgentKind) async throws {
-        let home = SandboxBackend.realResolvedPath(NSTemporaryDirectory()) + "/canopy-real-\(kind.rawValue)-\(UUID().uuidString.prefix(8))"
+        // A sandbox allows the temporary folders, so the home is not in one. Nor
+        // in the person's own home: Claude reads every CLAUDE.md on the way up.
+        let apart = "/Users/Shared/org.canopy.tests"
+        if Self.isSandboxed { try FileManager.default.createDirectory(atPath: apart, withIntermediateDirectories: true) }
+        let parent = SandboxBackend.realResolvedPath(Self.isSandboxed ? apart : NSTemporaryDirectory())
+        let home = parent + "/canopy-real-\(kind.rawValue)-\(UUID().uuidString.prefix(8))"
         let work = home + "/work"
         try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
         defer { remove(home) }
@@ -174,7 +187,12 @@ struct RealAgentTests {
         }
         let server = try await FakeModelServer()
         defer { server.stop() }
-        let setup = setup(kind, home: home, work: work, url: server.url)
+        var setup = setup(kind, home: home, work: work, url: server.url)
+        // It asks when its own sandbox is in the way, and that one is off here.
+        if Self.isSandboxed, kind == .codex { setup.asks = false }
+        // Claude signs in with Canopy's token there.
+        let token = "sk-ant-oat01-" + UUID().uuidString
+        if Self.isSandboxed { setup.variables["ANTHROPIC_AUTH_TOKEN"] = nil }
         for (name, text) in setup.files {
             let file = home + "/" + name
             try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -191,6 +209,10 @@ struct RealAgentTests {
             let state = AppState(configDir: home + "/config")
             state.agentEnvironment = environment
             state.postSessionNotification = { _, _, _, _ in }
+            state.claudeToken = MemoryStore(token)
+            state.settings.agentFlags = [kind.rawValue: setup.flags]
+            state.settings.sandboxBackend = Self.isSandboxed ? .canopy : .off
+            state.settings.otherAgentsSandbox = SandboxChoice(Self.isSandboxed ? .canopy : .off)
             state.loadSessions()
             return state
         }
@@ -198,13 +220,21 @@ struct RealAgentTests {
         // First start, and a prompt that makes it run a command.
         let first = open()
         defer { first.stopAllSessions() }
-        first.settings.agentFlags = [kind.rawValue: setup.flags]
         first.createSession(name: "one", directory: work, agent: kind)
         let id = try #require(first.sessions.first?.id)
         var tab = try await Tab(first, id, variables)
         try await start(tab)
+        let before = Date()
         try await ask(tab, "first question alpha", setup, work)
+        // The model answers at once. An agent that waits for something the
+        // sandbox refuses does so for each command.
+        #expect(Date().timeIntervalSince(before) < 12)
         try await tab.wait("first conversation known") { tab.conversation != nil }
+        #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
+        if Self.isSandboxed, kind == .claude { #expect(server.signIns == ["Bearer " + token]) }
+        // Every program of this person can read the variables of a command.
+        let seenByTool = try String(contentsOfFile: work + "/variables-of-tool.txt", encoding: .utf8)
+        #expect(seenByTool.contains("PATH=") && !seenByTool.contains(token))
         let alpha = try #require(tab.conversation)
         try await check(agent, alpha, work, environment, says: "first question alpha")
 
@@ -232,6 +262,7 @@ struct RealAgentTests {
         tab.forget()
         second.sendPrompt(SavedPrompt(title: "t", body: "third question\ngamma in {{dir}}"), to: try #require(second.sessions.first))
         #expect(second.stateProblem == nil)
+        #expect(tab.terminal.runningSandbox == (Self.isSandboxed ? .canopy : .off))
         try await tab.wait("third answer") { server.conversations.contains { $0.contains("gamma") } && tab.seen.contains(.justFinished) }
         let asked = try #require(server.conversations.last { $0.contains("gamma") })
         #expect(asked.contains("beta") && !asked.contains("alpha"))
@@ -239,6 +270,58 @@ struct RealAgentTests {
         #expect(asked.contains("third question\ngamma in ") || asked.contains("third question\\ngamma in "), "\(asked.suffix(400))")
         #expect(tab.conversation == beta)
         try await close(second, tab)
+        newFilesAreReported(agent, environment)
+    }
+
+    /// What else the agents have in their own folders, each looked at: nothing in
+    /// there is run, or changes what an agent may do. Databases without version.
+    private static let known: [AgentKind: Set<String>] = [
+        .claude: [".claude.json", "history.jsonl", "rm-guard"],
+        .codex: [
+            "logs.sqlite", "thread_history.sqlite", "memories.sqlite", "queue.sqlite", "turn_metadata.sqlite", "state.sqlite",
+            "goals.sqlite", "history.jsonl", "session_index.jsonl", "session_index.jsonl.lock", "slash_command_usage.json",
+            "slash_command_usage.lock", "installation_id", ".sandbox_migration", "thread-writer-locks", "tui-thread-reference-capabilities",
+        ],
+        .vibe: [
+            "cache.toml", ".cache.toml.lock", "local_projects.toml", ".local_projects.toml.lock", ".trusted_folders.toml.lock",
+            "pending-callbacks", "vibehistory", "projects.toml", "scratch", "locks", "subscriptions", "crash-reports", "cache",
+            "whoami_cache.json", "auth_mechanism.json", "api_key_scope.json",
+        ],
+        .pi: ["crashes.json", "mcp.log", "tmp"],
+        .opencode: ["opencode.db", "opencode.db-shm", "opencode.db-wal", "shell", "log", "locks", "pty", "prompt-history.jsonl", "latest", "opencode"],
+    ]
+
+    /// An agent's update can bring a new kind of settings, and the sandbox would
+    /// let another agent change it. So every name is either protected or looked at.
+    private func newFilesAreReported(_ agent: any AgentAdapter, _ environment: AgentEnvironment) {
+        let own = agent.ownFiles(in: environment)
+        let apart = Set([own.protected, own.addOnly, own.worktrees, own.credentials, own.servers].joined())
+        for folder in own.state {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            let new = Set(names + namesInProgram(agent.kind, environment)).filter { name in
+                let name = name.replacing(/_\d+\.sqlite(-shm|-wal)?$/, with: ".sqlite")
+                let path = folder + "/" + name
+                return !own.data.contains(name) && !Self.known[agent.kind, default: []].contains(name)
+                    && !apart.contains { $0 == path || $0.hasPrefix(path + "/") }
+            }
+            #expect(new.isEmpty, "\(agent.displayName) has something new in \(folder). Could it make an agent run a program? Then protect it in ownFiles(in:), otherwise add it to `known`.")
+        }
+    }
+
+    /// The names that Pi and Vibe have in their source, also those that a short
+    /// life does not need. The other agents are compiled.
+    private func namesInProgram(_ kind: AgentKind, _ environment: AgentEnvironment) -> [String] {
+        let patterns: [AgentKind: (folder: String, ending: String, name: Regex<(Substring, Substring)>)] = [
+            .pi: ("../libexec/lib/node_modules/@earendil-works/pi-coding-agent/dist", "js", /getAgentDir\(\), ?"([^"\/]+)"/),
+            .vibe: ("../lib", "py", /VIBE_HOME\.path \/ "([^"\/]+)"/),
+        ]
+        guard let (folder, ending, name) = patterns[kind], let program = environment.executables[kind] else { return [] }
+        let source = URL(fileURLWithPath: program).resolvingSymlinksInPath().deletingLastPathComponent().appending(path: folder).standardizedFileURL
+        let files = FileManager.default.enumerator(at: source, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let found = files.filter { $0.pathExtension == ending && !$0.path.contains("/dist-info/") && (kind != .vibe || $0.path.contains("/vibe/")) }
+            .flatMap { file in ((try? String(contentsOf: file, encoding: .utf8)) ?? "").matches(of: name).map { String($0.1) } }
+        #expect(found.count > 9, "The source of \(kind) is not where it was: \(source.path)")
+        return found
     }
 
     /// Quits, and waits until nothing that ran in the tab is left. An agent's
@@ -284,7 +367,9 @@ struct RealAgentTests {
                   attributes[.type] as? FileAttributeType == .typeDirectory else { continue }
             try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
         }
+        SandboxGround.removeTemporaryFolders(config: home + "/config")
         #expect(throws: Never.self) { try files.removeItem(atPath: home) }
+        if Self.isSandboxed { rmdir((home as NSString).deletingLastPathComponent) }
     }
 
     /// Waits for the prompt, past the question whether the folder is trusted.

@@ -28,7 +28,7 @@ extension AppState {
     }
 
     /// What is known now, without waiting.
-    private var knownEnvironment: AgentEnvironment {
+    var knownEnvironment: AgentEnvironment {
         agentEnvironment ?? AgentEnvironment(home: NSHomeDirectory(), isComplete: false)
     }
 
@@ -50,6 +50,7 @@ extension AppState {
     func retrySession(_ id: UUID) {
         guard let terminal = terminalSessions[id], terminal.launchRefusal != nil else { return }
         terminal.launchRefusal = nil
+        terminal.claudeTokenNeeded = false
         terminal.hasCompletedSetup = false
         agentEnvironment = nil
         environmentLoad = nil
@@ -72,7 +73,26 @@ extension AppState {
         await dropGuessIfRunning(id)
         // Closed while waiting.
         guard let session = current(), terminalSessions[id] === terminal else { return }
-        switch launchPlan(for: session) {
+        var plan = launchPlan(for: session)
+        if case .run = plan, sandboxBackend(for: session) == .canopy {
+            if let reason = await prepareSandbox(for: session) {
+                plan = .refuse(reason)
+            } else if session.agent == .claude {
+                switch await claudeSignIn(for: session) {
+                case .itsOwn: break
+                case .token: plan = launchPlan(for: session, withToken: true)
+                case .unreadable(let reason): plan = .refuse(reason)
+                case .missing(let reason):
+                    plan = .refuse(reason)
+                    terminal.claudeTokenNeeded = true
+                }
+            }
+            guard current() != nil, terminalSessions[id] === terminal else { return removeSandbox(of: id) }
+        }
+        if case .run = plan, sandboxBackend(for: session) == .appleContainer, let reason = prepareContainer(for: session) {
+            plan = .refuse(reason)
+        }
+        switch plan {
         case .refuse(let reason):
             terminal.launchRefusal = reason
         case .run(let command, let assignedId):
@@ -82,6 +102,7 @@ extension AppState {
             if let assignedId { assignConversationId(assignedId, to: id) }
             let backend = sandboxBackend(for: session)
             terminal.runningSandbox = backend
+            terminal.runningAdditions = backend == .canopy ? sandboxAdditions(for: session) : nil
             terminal.vm = vm(for: session)
             _ = terminal.start(frame: newTerminalFrame)
             // A daemon that stopped after the project was configured (e.g. a
@@ -124,12 +145,18 @@ extension AppState {
         return exists && isFolder.boolValue ? nil : "The folder \(session.workingDirectory) no longer exists."
     }
 
+    /// Why a sandbox must not open the folder: it is not where it was.
+    func leadsElsewhere(_ session: SessionInfo) -> String? {
+        let now = SandboxBackend.realResolvedPath(session.workingDirectory)
+        return now == session.realDirectory ? nil : "This tab's folder was “\(session.realDirectory ?? session.workingDirectory)” and now leads to “\(now)”. If that is what you want, close the tab and open the folder again."
+    }
+
     // MARK: - What to run
 
     /// The command for a session, or why there is none. A session that cannot
     /// run as chosen starts nothing: not another agent, not another folder, and
     /// above all not without its sandbox.
-    func launchPlan(for session: SessionInfo) -> LaunchPlan {
+    func launchPlan(for session: SessionInfo, withToken: Bool = false) -> LaunchPlan {
         guard let agent = Agents.adapter(for: session.agent) else {
             return .refuse("This version of Canopy doesn't know the agent “\(session.agent.rawValue)”.")
         }
@@ -140,41 +167,61 @@ extension AppState {
             return .refuse("This version of Canopy can't run the saved sandbox (\(name)). \(fix)")
         }
         if let reason = missingFolder(session) { return .refuse(reason) }
-        if session.projectId != nil, session.sandboxChoice == nil,
+        // Also with a sandbox of its own: the project may hide files from it.
+        if session.projectId != nil, session.sandboxChoice == nil || session.sandboxBackend == .canopy,
            !projects.contains(where: { $0.id == session.projectId }) {
             return .refuse("This tab's project is no longer in Canopy, so its sandbox setting is gone. Add the project again and open the folder from there.")
         }
 
         let backend = sandboxBackend(for: session)
         guard backend.supports(agent.kind) else {
-            return .refuse("\(agent.displayName) can't run in this sandbox yet (\(backend.displayName)). Only Claude can. Open the folder again with the sandbox off, or with Claude.")
+            return .refuse("\(agent.displayName) can't run in this sandbox (\(backend.displayName)). Only Claude can. Open the folder again with Canopy's sandbox, or with Claude.")
         }
         if backend == .appleContainer,
            SandboxBackend.isUnsafeContainerWorkingDirectory(session.workingDirectory) {
-            // Mounting $HOME overlaps the ~/.claude mounts and breaks the VM
-            // (silently empty workdir, or an unkillable hang).
+            // It would hand over the whole home folder. And overlapping
+            // mounts can leave the folder empty, or hang the VM for good.
             return .refuse("An Apple container can't run in your home folder or above it. Use a project folder, or turn the sandbox off.")
         }
+        if backend != .off, let reason = leadsElsewhere(session) { return .refuse(reason) }
         // A VM brings its own agent.
         if !backend.usesVM, knownEnvironment.isComplete, !knownEnvironment.isInstalled(agent.kind) {
             return .refuse("\(agent.displayName) is not installed. To install it, run:\n\(agent.installCommand)")
         }
 
-        let (command, assignedId): (String, String?)
+        var flags = effectiveFlags(for: session), sandbox = ""
+        if backend == .claudeNative, agent.flag(["--settings"], in: flags) != nil {
+            return .refuse("Canopy turns Claude's sandbox on with Claude's --settings flag, and only one of those counts. Remove it from this session's Claude flags, and put those settings in .claude/settings.local.json in the folder.")
+        }
+        if backend == .canopy {
+            switch confine(session, agent, flags: flags) {
+            case .refuse(let reason):
+                return .refuse(reason)
+            case .run(let own, let environment):
+                flags = own
+                sandbox = SandboxRules.launcher(
+                    files: sandboxFiles(of: session.id), environment: environment, withToken: withToken,
+                    allowsPush: sandboxAdditions(for: session).allowsPush) + " "
+            }
+        }
+
+        var (command, assignedId): (String, String?)
         if agent.kind == .claude {
-            (command, assignedId) = claudeLaunchCommand(for: session)
+            (command, assignedId) = claudeLaunchCommand(for: session, flags: flags)
         } else {
             let (conversation, newId) = conversation(for: session, agent: agent)
             assignedId = newId
-            command = agent.command(
-                launcher: agent.executable, flags: agentFlags(for: session), conversation: conversation)
+            command = agent.command(launcher: agent.executable, flags: flags, conversation: conversation)
         }
+        command = sandbox + command
         // The command is typed. A newline in it would be the Return key.
         if command.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
             return .refuse("The flags or a folder name of this session contain a control character, such as a line break.")
         }
         return .run(command: command, assignedId: assignedId)
     }
+
+    // MARK: - Conversation, flags and sandbox of a session
 
     /// The conversation to open, and its id when Canopy chose it just now.
     private func conversation(
@@ -212,8 +259,7 @@ extension AppState {
     /// it. Falling through to the next one could mean "Off".
     func sandboxChoice(for session: SessionInfo) -> SandboxChoice {
         session.sandboxChoice
-            ?? projects.first { $0.id == session.projectId }?.sandboxChoice
-            ?? settings.sandboxChoice
+            ?? settings.sandboxChoice(for: session.agent, in: projects.first { $0.id == session.projectId })
     }
 
     /// The same as a backend, "Off" when it is unknown. Only for building and
@@ -228,15 +274,6 @@ extension AppState {
         terminalSessions[session.id]?.runningSandbox ?? sandboxBackend(for: session)
     }
 
-    /// Builds the claude command for a session. The backend comes from the
-    /// per-session resolution above; flags and image resolve through the
-    /// normal project → global chain.
-    ///
-    /// Worktree sessions additionally mount the project's main repository:
-    /// the worktree's `.git` file points there, so git inside the container
-    /// is broken without it. Only for real worktrees -- a worktree is never
-    /// inside the repo, so the mounts can't overlap (overlapping virtiofs
-    /// mounts are silently dropped or hang the VM).
     /// Host paths a session needs mounted beyond its own working directory.
     ///
     /// Worktree sessions get the project's MAIN repository: a worktree's
@@ -285,17 +322,21 @@ extension AppState {
         session.agent == .claude ? effectiveClaudeFlags(for: session) : agentFlags(for: session)
     }
 
-    func claudeCommand(for session: SessionInfo) -> String {
+    /// Builds the claude command for a session. The backend comes from the
+    /// per-session resolution above; flags and image resolve through the
+    /// normal project → global chain.
+    func claudeCommand(for session: SessionInfo, flags: String? = nil) -> String {
         let project = projects.first { $0.id == session.projectId }
         let extraMounts = extraMountPaths(for: session)
         return sandboxBackend(for: session).claudeCommand(
-            claudeFlags: effectiveClaudeFlags(for: session),
+            claudeFlags: flags ?? effectiveClaudeFlags(for: session),
             sbxFlags: project?.sbxFlags ?? settings.sbxFlags,
             containerImage: project?.containerImage ?? settings.containerImage,
             containerFlags: project?.containerFlags ?? settings.containerFlags,
             extraMountPaths: extraMounts,
             disableAltScreen: settings.disableAltScreen,
-            vmName: vm(for: session)?.name
+            vmName: vm(for: session)?.name,
+            containerScript: sandboxFiles(of: session.id).container
         )
     }
 
@@ -305,7 +346,7 @@ extension AppState {
         let project = projects.first { $0.id == session.projectId }
         let backend = sandboxBackend(for: session)
         switch backend {
-        case .off, .claudeNative:
+        case .off, .canopy, .claudeNative:
             return nil
         case .appleContainer:
             guard !(project?.containerFlags ?? settings.containerFlags).contains("--name") else { return nil }
@@ -341,14 +382,14 @@ extension AppState {
     /// per-tab UUID -- so there is no new Codable field and no migration.
     /// Uniqueness is scoped per project directory, so reuse across worktrees
     /// is a non-issue.
-    func claudeLaunchCommand(for session: SessionInfo) -> (command: String, assignedId: String?) {
+    func claudeLaunchCommand(for session: SessionInfo, flags: String? = nil) -> (command: String, assignedId: String?) {
         let claude = ClaudeAdapter()
         // Not for sbx, whose session files live inside the microVM where Canopy
         // cannot see them. The Apple container backend mounts ~/.claude.
         let (conversation, assignedId) = sandboxBackend(for: session).supportsResume
             ? conversation(for: session, agent: claude) : (.new(id: nil), nil)
         let command = claude.command(
-            launcher: claudeCommand(for: session), flags: session.claudeNameFlag ?? "", conversation: conversation)
+            launcher: claudeCommand(for: session, flags: flags), flags: session.claudeNameFlag ?? "", conversation: conversation)
         return (command, assignedId)
     }
 }

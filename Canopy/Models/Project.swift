@@ -36,7 +36,7 @@ struct Project: Identifiable, Codable {
         set { agentFlags["claude"] = newValue }
     }
 
-    /// Override global sandbox backend for this project. nil = use global.
+    /// Override Claude's global sandbox for this project. nil = use global.
     var sandboxChoice: SandboxChoice?
 
     var sandboxBackend: SandboxBackend? {
@@ -46,6 +46,16 @@ struct Project: Identifiable, Codable {
 
     /// Set when the saved sandbox is not one this version can run.
     var unknownSandbox: String? { sandboxChoice?.unknownName }
+
+    /// The sandbox of all agents but Claude here. nil = use global.
+    var otherAgentsSandbox: SandboxChoice?
+
+    /// In addition to the global ones.
+    var sandboxWritable: [String] = []
+    var sandboxHidden: [String] = []
+
+    /// Opens the SSH agent and GitHub's sign-in to agents in Canopy's sandbox.
+    var sandboxAllowsPush = false
 
     /// Override global sbx flags for this project. nil = use global.
     var sbxFlags: String?
@@ -92,6 +102,7 @@ struct Project: Identifiable, Codable {
         case id, name, repositoryPath, filesToCopy, symlinkPaths, setupCommands, worktreeBaseDir
         case autoStartClaude, agent, agentFlags
         case sandboxChoice = "sandboxBackend"
+        case otherAgentsSandbox, sandboxWritable, sandboxHidden, sandboxAllowsPush
         case sbxFlags, containerImage, containerFlags, colorIndex
     }
 
@@ -123,6 +134,10 @@ struct Project: Identifiable, Codable {
             // false must migrate to .off (not nil, which means "use global").
             sandboxChoice = try legacy.decodeIfPresent(Bool.self, forKey: .useSandbox).map { SandboxChoice($0 ? .dockerSbx : .off) }
         }
+        otherAgentsSandbox = try container.decodeIfPresent(SandboxChoice.self, forKey: .otherAgentsSandbox)
+        sandboxWritable = try container.decodeIfPresent([String].self, forKey: .sandboxWritable) ?? []
+        sandboxHidden = try container.decodeIfPresent([String].self, forKey: .sandboxHidden) ?? []
+        sandboxAllowsPush = try container.decodeIfPresent(Bool.self, forKey: .sandboxAllowsPush) ?? false
         sbxFlags = try container.decodeIfPresent(String.self, forKey: .sbxFlags)
         containerImage = try container.decodeIfPresent(String.self, forKey: .containerImage)
         containerFlags = try container.decodeIfPresent(String.self, forKey: .containerFlags)
@@ -170,11 +185,13 @@ struct ClaudeOverrideDefaults {
     let autoStartClaude: Bool
     let sandboxChoice: SandboxChoice
     var sandboxBackend: SandboxBackend { sandboxChoice.backend ?? .off }
+    let otherAgentsSandbox: SandboxChoice
     let sbxFlags: String
 
     init(project: Project?, settings: CanopySettings) {
         autoStartClaude = project?.autoStartClaude ?? settings.autoStartClaude
         sandboxChoice = project?.sandboxChoice ?? settings.sandboxChoice
+        otherAgentsSandbox = project?.otherAgentsSandbox ?? settings.otherAgentsSandbox
         sbxFlags = project?.sbxFlags ?? settings.sbxFlags
     }
 }

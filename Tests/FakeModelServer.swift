@@ -8,16 +8,19 @@ import Network
 /// Every request uses 1000 tokens of input, 600 of them cached, and 50 of
 /// output, 20 of them reasoning, so each agent's bookkeeping can be recognised.
 final class FakeModelServer: @unchecked Sendable {
-    static let command = "echo tool-ran > made-by-tool.txt && cat made-by-tool.txt"
+    static let command = "env > variables-of-tool.txt; echo tool-ran > made-by-tool.txt && cat made-by-tool.txt"
     static let answer = "ALL DONE after the tool."
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-model")
     private let lock = NSLock()
     private var _conversations: [String] = []
+    private var _signIns: Set<String> = []
 
     /// The messages of each streamed request, as sent.
     var conversations: [String] { lock.withLock { _conversations } }
+    /// What the requests were signed in with.
+    var signIns: Set<String> { lock.withLock { _signIns } }
     var url: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
 
     init() async throws {
@@ -50,6 +53,9 @@ final class FakeModelServer: @unchecked Sendable {
             let body = buffer[end.upperBound...]
             if body.count >= length {
                 let request = head[0].split(separator: " ").map(String.init)
+                if let line = head.first(where: { $0.lowercased().hasPrefix("authorization:") }) {
+                    _ = lock.withLock { _signIns.insert(line.dropFirst(14).trimmingCharacters(in: .whitespaces)) }
+                }
                 let (type, content) = reply(request[1], (try? JSONSerialization.jsonObject(with: body.prefix(length))) as? [String: Any] ?? [:])
                 let answer = Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(content.count)\r\n\r\n".utf8)
                 connection.send(content: request[0] == "HEAD" ? answer : answer + content, completion: .idempotent)

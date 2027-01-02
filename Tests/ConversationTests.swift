@@ -199,13 +199,40 @@ struct ConversationTests {
         #expect(vibe.conversationId(openFiles: [lock("last-cleanup")]) == nil)
     }
 
+    /// OpenCode's database with a conversation in it, in the tab's folder.
+    private func openCodeConversation(_ id: String, _ dir: String, folder: String? = nil) throws {
+        let database = dir + "/.local/share/opencode/opencode.db"
+        if !fm.fileExists(atPath: database) { _ = try AgentSample(.opencode, in: dir) }
+        try AgentSample.run("""
+            INSERT INTO session_v2 (id,project_id,slug,directory,title,version,time_created,time_updated)
+            SELECT '\(id)', project_id, 's', '\(folder ?? dir + "/work")', 't', '1', 0, 0 FROM session_v2 LIMIT 1
+            """, in: database)
+    }
+
     @Test func openCodeIdComesFromItsReports() async throws {
         try await withState { state, dir in
+            try self.openCodeConversation("ses_BBBBBBBBBBBBBBBBBBBBBBBBBB", dir)
             let (tab, terminal) = try self.tab(state, .opencode, "ses_AAAAAAAAAAAAAAAAAAAAAAAAAA", dir)
             self.report(terminal, "state=working:id=ses_BBBBBBBBBBBBBBBBBBBBBBBBBB:app=opencode")
             self.report(terminal, "state=idle:app=opencode")
             state.refreshConversation(for: tab)
             #expect(self.id(state, tab) == "ses_BBBBBBBBBBBBBBBBBBBBBBBBBB")
+        }
+    }
+
+    /// Any program in a tab can write such a report, also one the agent only
+    /// displays. It must not bring another folder's conversation in here.
+    @Test func openCodeFollowsOnlyItsFolder() async throws {
+        try await withState { state, dir in
+            let other = "ses_BBBBBBBBBBBBBBBBBBBBBBBBBB", unknown = "ses_CCCCCCCCCCCCCCCCCCCCCCCCCC", own = "ses_AAAAAAAAAAAAAAAAAAAAAAAAAA"
+            try self.openCodeConversation(other, dir, folder: dir + "/elsewhere")
+            let (tab, terminal) = try self.tab(state, .opencode, own, dir)
+            for id in [other, unknown] {
+                self.report(terminal, "state=working:id=\(id):app=opencode")
+                self.report(terminal, "state=idle:app=opencode")
+                state.refreshConversation(for: tab)
+                #expect(self.id(state, tab) == own)
+            }
         }
     }
 
@@ -404,7 +431,10 @@ struct ConversationTests {
             var tabs: [UUID] = []
             for agent in AgentKind.all {
                 let (tab, terminal) = try self.tab(state, agent, nil, dir)
-                if agent == .opencode { self.report(terminal, "state=idle:id=\(open):app=opencode") }
+                if agent == .opencode {
+                    try self.openCodeConversation(open, dir)
+                    self.report(terminal, "state=idle:id=\(open):app=opencode")
+                }
                 if agent == .pi { try await self.turn(terminal) { try self.piFile(dir, self.b) } }
                 tabs.append(tab)
             }
@@ -508,6 +538,7 @@ struct ConversationTests {
     /// OpenCode can change conversation with a key that is not Return.
     @Test func aNewReportedIdIsWorthALook() async throws {
         try await withState { state, dir in
+            try self.openCodeConversation("ses_CCCCCCCCCCCCCCCCCCCCCCCCCC", dir)
             let (tab, terminal) = try self.tab(state, .opencode, nil, dir)
             terminal.settleDelay = .milliseconds(50)
             try await Task.sleep(for: .milliseconds(200))

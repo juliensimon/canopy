@@ -48,7 +48,7 @@ struct AgentEnvironment: Sendable {
           if [ -n "$p" ]; then printf 'path %s %s\\n' "$c" "$p"
           elif command -v "$c" >/dev/null 2>&1; then printf 'shell %s -\\n' "$c"; fi
         done
-        for v in CLAUDE_CONFIG_DIR CODEX_HOME VIBE_HOME PI_CODING_AGENT_DIR XDG_DATA_HOME; do
+        for v in CLAUDE_CONFIG_DIR CODEX_HOME VIBE_HOME PI_CODING_AGENT_DIR XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME; do
           x=$(/usr/bin/printenv "$v") && [ -n "$x" ] && printf 'variable %s %s\\n' "$v" "$x"
         done
         printf '%s\\n' '\(end)'
@@ -58,6 +58,13 @@ struct AgentEnvironment: Sendable {
     static func load(
         shell: String = SandboxChecker.loginShell(), home: String = NSHomeDirectory(), deadline: TimeInterval = 5
     ) async -> AgentEnvironment {
+        parse(await ask(question, until: end, shell: shell, home: home, deadline: deadline), home: home)
+    }
+
+    /// What a login shell prints up to a last line, or all it did in the time.
+    static func ask(
+        _ question: String, until end: String, shell: String = SandboxChecker.loginShell(), home: String, deadline: TimeInterval
+    ) async -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = ["-ilc", question]
@@ -77,10 +84,9 @@ struct AgentEnvironment: Sendable {
             DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { answer.finish() }
         }
         handle.readabilityHandler = nil
-        let found = parse(text, home: home)
         // Interactive shells ignore SIGTERM.
-        if !found.isComplete, process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        return found
+        if !text.contains("\n\(end)\n"), process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        return text
     }
 
     static func parse(_ text: String, home: String) -> AgentEnvironment {

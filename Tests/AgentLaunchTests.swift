@@ -16,6 +16,7 @@ struct AgentLaunchTests {
         try fm.createDirectory(atPath: dir + "/work", withIntermediateDirectories: true)
         defer { try? fm.removeItem(atPath: dir) }
         let state = AppState(configDir: dir + "/config")
+        state.settings.otherAgentsSandbox = SandboxChoice(.off)
         state.agentEnvironment = AgentEnvironment(
             home: dir, executables: Dictionary(uniqueKeysWithValues: AgentKind.all.map { ($0, "/usr/bin/true") }))
         defer { state.stopAllSessions() }
@@ -168,6 +169,23 @@ struct AgentLaunchTests {
         }
     }
 
+    /// Claude takes the last `--settings`, and Canopy's turns the sandbox on.
+    @Test(arguments: ["--settings '{}'", "--settings=x.json", "--verbose --settings x.json", #""--settings" x.json"#, "'--settings=x.json'"])
+    func claudesOwnSandboxCannotBeTurnedOffByFlags(flags: String) async throws {
+        try await withState { state, dir in
+            let session = SessionInfo(name: "s", workingDirectory: dir + "/work", agentFlags: flags, sandboxBackend: .claudeNative)
+            #expect(reason(state.launchPlan(for: session)).contains("--settings"))
+            var without = session
+            without.sandboxChoice = SandboxChoice(.off)
+            #expect(command(state.launchPlan(for: without))?.contains(flags) == true)
+            // After this one, everything is text for Claude.
+            var text = session
+            text.agentFlags = "-- fix the tests"
+            let start = try #require(command(state.launchPlan(for: text)))
+            #expect(try #require(start.range(of: "--settings")).lowerBound < (try #require(start.range(of: "-- fix"))).lowerBound)
+        }
+    }
+
     /// A Mac that is busy for a moment. Without an answer Canopy knows neither
     /// where Claude is nor which folders the agents use.
     @Test func aShellThatDidNotAnswerIsAskedAgain() async throws {
@@ -303,6 +321,7 @@ struct AgentLaunchTests {
             let session = SessionInfo(name: "s", workingDirectory: dir + "/" + names.1, projectId: project.id,
                                       branchName: "b", worktreePath: dir + "/" + names.1, sandboxBackend: .appleContainer)
             let text = try #require(command(state.launchPlan(for: session)))
+            #expect(state.prepareContainer(for: session) == nil)
             for shell in ["/bin/zsh", "/bin/bash"] {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: shell)

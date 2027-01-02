@@ -20,7 +20,12 @@ extension AppState {
         guard terminal.agentInFront == agent.reportedName,
               case .program(let group) = terminal.foreground() else { return }
 
-        let found = terminal.reportedConversationId
+        // Any program in the tab can write a report. So the agent itself has to
+        // know the conversation, in this folder.
+        let reported = terminal.reportedConversationId.flatMap { id in
+            agent.conversationExists(id, folder: session.workingDirectory, in: knownEnvironment) == true ? id : nil
+        }
+        let found = reported
             ?? agent.conversationId(openFiles: openFiles(group, agent.hasServer))
             ?? conversation(of: session, agent: agent, writtenIn: terminal.lastTurn)
         guard let found, agent.isValidId(found), !isSame(found, session.agentSessionId),

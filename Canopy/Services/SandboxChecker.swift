@@ -17,7 +17,7 @@ struct SandboxChecker {
     /// Checks that the given backend's tools are installed and ready.
     static func check(backend: SandboxBackend) async -> Status {
         switch backend {
-        case .off:
+        case .off, .canopy:
             return .available
         case .claudeNative:
             // Seatbelt is part of macOS -- "there is nothing to install".
@@ -80,6 +80,30 @@ struct SandboxChecker {
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch {
             NSLog("Canopy: could not stop %@ (%@)", vm.name, "\(error)")
+        }
+    }
+
+    /// What a command in a login shell exits with, or nil if it did not within
+    /// the time. Waits without holding a thread.
+    static func exitCode(of command: String, in folder: String, home: String, deadline: TimeInterval = 15) async -> Int32? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: loginShell())
+        process.arguments = ["-ilc", command]
+        process.currentDirectoryURL = URL(fileURLWithPath: folder)
+        process.environment = ProcessInfo.processInfo.environment.merging(["HOME": home]) { $1 }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return await withCheckedContinuation { done in
+            process.terminationHandler = { done.resume(returning: $0.terminationReason == .exit ? $0.terminationStatus : nil) }
+            do { try process.run() } catch {
+                process.terminationHandler = nil
+                return done.resume(returning: nil)
+            }
+            // Interactive shells ignore SIGTERM.
+            DispatchQueue.global().asyncAfter(deadline: .now() + deadline) {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
         }
     }
 

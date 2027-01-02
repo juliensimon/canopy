@@ -23,6 +23,8 @@ struct AddProjectSheet: View {
         get { sandboxChoice.backend ?? .off }
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
+    @State private var otherAgentsSandbox: SandboxChoice
+    @State private var sandboxAdditions: SandboxAdditions
     @State private var sbxFlags: String
     @State private var containerImage = ""
     @State private var containerFlags = ""
@@ -37,6 +39,8 @@ struct AddProjectSheet: View {
         self._autoStartClaude = State(initialValue: seeds.autoStartClaude)
         self._flags = State(initialValue: FlagEdits(own: [:], inherited: settings.agentFlags))
         self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
+        self._otherAgentsSandbox = State(initialValue: seeds.otherAgentsSandbox)
+        self._sandboxAdditions = State(initialValue: SandboxAdditions())
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
     }
     @State private var sandboxStatus: SandboxChecker.Status?
@@ -45,7 +49,7 @@ struct AddProjectSheet: View {
     @State private var validationMessage = ""
     @State private var selectedColorIndex: Int = 0
 
-    private let git = GitService()
+    private var git: GitService { appState.git }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -163,11 +167,6 @@ struct AddProjectSheet: View {
                         inherited: globalSettings.defaultAgent)
                         .font(.subheadline)
                         .task { await appState.loadAgentEnvironment() }
-                    if let warning = SandboxBackendUI.warning(for: effectiveAgent, in: effectiveSandbox) {
-                        Text(warning)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
 
                     Toggle("Override global settings for this project", isOn: $overridesGlobal)
                         .font(.subheadline)
@@ -186,7 +185,11 @@ struct AddProjectSheet: View {
                         }
                         .padding(.leading, 16)
 
-                        Picker("Sandbox", selection: Binding(
+                        Text("Sandbox")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .padding(.leading, 16)
+                        Picker("Claude", selection: Binding(
                             get: { sandboxChoice },
                             set: { choice in
                                 guard let newValue = choice.backend else { return }
@@ -206,14 +209,14 @@ struct AddProjectSheet: View {
                                 }
                             }
                         )) {
-                            SandboxBackendUI.choices(saved: sandboxChoice, agent: effectiveAgent)
+                            SandboxBackendUI.choices(saved: sandboxChoice)
                         }
                             .font(.subheadline)
                             .padding(.leading, 16)
                             .disabled(checkingSandbox)
                         // Same caveats as Settings: a security choice should
                         // explain itself wherever it is offered.
-                        Text(SandboxBackendUI.description(for: sandboxChoice, agent: effectiveAgent))
+                        Text(SandboxBackendUI.description(for: sandboxChoice))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 16)
@@ -254,6 +257,16 @@ struct AddProjectSheet: View {
                             }
                             .padding(.leading, 16)
                         }
+
+                        Group {
+                            OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
+                            if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
+                                SandboxAdditionsEditor(folders: $sandboxAdditions, inherited: SandboxAdditions(
+                                    writable: globalSettings.sandboxWritable, hidden: globalSettings.sandboxHidden))
+                            }
+                        }
+                        .font(.subheadline)
+                        .padding(.leading, 16)
                     }
                 }
             }
@@ -335,6 +348,9 @@ struct AddProjectSheet: View {
         project.agent = agent
         project.agentFlags = overridesGlobal ? flags.saved(for: effectiveAgent) : [:]
         project.sandboxChoice = overridesGlobal ? sandboxChoice : nil
+        project.otherAgentsSandbox = overridesGlobal ? otherAgentsSandbox : nil
+        project.sandboxWritable = overridesGlobal ? sandboxAdditions.writable : []
+        project.sandboxHidden = overridesGlobal ? sandboxAdditions.hidden : []
         project.colorIndex = selectedColorIndex
         appState.addProject(project)
         dismiss()

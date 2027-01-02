@@ -89,25 +89,33 @@ struct ClosedContainerTests {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let state = AppState(configDir: dir)
         state.settings.sandboxBackend = .appleContainer
+        state.agentEnvironment = AgentEnvironment(home: dir)
         let session = SessionInfo(name: "s", workingDirectory: dir)
         state.sessions = [session]
         return (state, session, dir)
     }
 
-    @Test func theContainerIsNamedAfterItsSession() {
+    /// What starts the container: the script, and what is typed after it.
+    private func start(_ state: AppState, _ session: SessionInfo) throws -> String {
+        #expect(state.prepareContainer(for: session) == nil)
+        return try String(contentsOfFile: state.sandboxFiles(of: session.id).container, encoding: .utf8) + state.claudeCommand(for: session)
+    }
+
+    @Test func theContainerIsNamedAfterItsSession() throws {
         let (state, session, dir) = makeState()
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let name = SandboxBackend.containerName(for: session.id)
-        #expect(state.claudeCommand(for: session).contains(" --name \(name) "))
+        #expect(try start(state, session).contains(" --name \(name) "))
         #expect(name == "canopy-\(session.id.uuidString.lowercased())")
     }
 
     /// `container run` takes one name, and a person's own flags win.
-    @Test func aNameInTheUsersFlagsIsLeftAlone() {
+    @Test func aNameInTheUsersFlagsIsLeftAlone() throws {
         let (state, session, dir) = makeState()
         defer { try? FileManager.default.removeItem(atPath: dir) }
         state.settings.containerFlags = "--memory 4g --name mine"
-        #expect(!state.claudeCommand(for: session).contains(SandboxBackend.containerName(for: session.id)))
+        let start = try start(state, session)
+        #expect(start.contains("--name mine") && !start.contains(SandboxBackend.containerName(for: session.id)))
     }
 
     @Test func closingTheTabStopsItsContainer() {

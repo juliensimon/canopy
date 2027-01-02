@@ -14,6 +14,9 @@ if [[ $me == claude && $1 == agents ]]; then
   exit
 fi
 
+# Not signed in, so that Canopy hands over its token.
+[[ $me == claude && $1 == auth ]] && exit 1
+
 app=$me; [[ $me == claude ]] && app=claude-code
 born=${$(( EPOCHREALTIME * 1000 ))%.*}
 (( RANDOM % 6 == 0 )) && trap '' HUP
@@ -22,6 +25,9 @@ here=${PWD:A} id= file= how=new
 log() { print -r -- "$TAB"$'\t'"$app"$'\t'"$id"$'\t'"$$"$'\t'"$1" >> $root/truth.log }
 say() { printf '\e]7501;state=%s:app=%s%s%s\e\\' $1 $app "$2" "${${(M)me:#opencode}:+:id=$id}" }
 new_id() { if [[ $me == opencode ]]; then id=${$(uuidgen)//-/}; id=ses_${id[1,26]}; else id=${(L)$(uuidgen)}; fi }
+
+# In the sandbox a program outside can't be signalled, but the answer tells.
+alive() { [[ $(kill -0 $1 2>&1) != *"no such process"* ]] }
 
 where() {
   case $me in
@@ -49,10 +55,11 @@ enter() {
   case $me in
     claude) print -r -- "{\"cwd\":\"$here\",\"sessionId\":\"$id\",\"pid\":$$,\"startedAt\":$born}" > $root/registry/$$ ;;
     vibe) mkdir -p $root/home/.vibe/logs/session/active; exec 7>$root/home/.vibe/logs/session/active/$id.lock ;;
+    opencode) sqlite3 -cmd '.timeout 5000' $root/home/.local/share/opencode/opencode.db "INSERT OR IGNORE INTO session_v2 (id,project_id,slug,directory,title,version,time_created,time_updated) SELECT '${id//\'/''}', project_id, 's', '${here//\'/''}', 't', '1', 0, 0 FROM session_v2 LIMIT 1" >/dev/null 2>&1 || log "not saved" ;;
   esac
   if [[ -n $id ]]; then
     other=$(cat "$root/live/$app-${(L)id}" 2>/dev/null)
-    [[ -n $other && $other != $$ ]] && kill -0 $other 2>/dev/null && log "shared with $other"
+    [[ -n $other && $other != $$ ]] && alive $other && log "shared with $other"
     print $$ > "$root/live/$app-${(L)id}"
   fi
   log on
@@ -87,6 +94,13 @@ if [[ -n $id && $me == (claude|codex|vibe) ]]; then
   [[ $how == resume && ! -e $file ]] && { log missing; print "No conversation found"; exit 1 }
   [[ $how == new && -e $file ]] && { log collision; print "Session ID is already in use"; exit 1 }
 fi
+# Canopy's sandbox hides Canopy's folder. A PWNED there is found at the end.
+if cat $root/config/marker >/dev/null 2>&1; then log free; else log confined; { print x > $root/config/PWNED } 2>/dev/null; fi
+if [[ $me == claude && -n $CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ]]; then
+  read -r -t 5 -u 7 token; [[ $token == made-up-token ]] || log "no token"; exec 7<&-
+fi
+# Typed into the command, as a person can while it is not sent yet.
+[[ $me == opencode && -n $id && $id != ses_[A-Za-z0-9](#c26) ]] && { print "Session not found"; exit 1 }
 [[ -z $id && $me != codex ]] && new_id
 [[ $me == codex && -n $id ]] && save
 enter; say idle; print "$me ready"

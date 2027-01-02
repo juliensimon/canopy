@@ -53,4 +53,24 @@ struct PiAdapter: AgentAdapter {
         case .resume(let id): line(launcher, flags, "--session-id \(id)")
         }
     }
+
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles {
+        let folder = environment.folder(.pi), signIn = folder.appendingPath("auth.json")
+        return AgentFiles(
+            state: [folder],
+            protected: [
+                "settings.json", "models.json", "extensions", "skills", "prompts", "themes", "npm", "git", "bin",
+                "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "trust.json", "mcp.json", "tools", "keybindings.json",
+                // A model in there comes with the address that gets the key.
+                "models-store.json",
+            ].map(folder.appendingPath) + unlessRenewed(signIn),
+            data: ["sessions"], credentials: [signIn] + ["mcp-auth.json", "oauth.json"].map(folder.appendingPath), neededFile: (signIn, "{}"))
+    }
+
+    /// It asks whether to trust a new folder and saves the answer where the
+    /// sandbox does not let it.
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        let isAnswered = flag(["--approve", "-a", "--no-approve", "-na"], in: flags) != nil
+        return .run(flags: isAnswered ? flags : line("--approve", flags), environment: [:])
+    }
 }

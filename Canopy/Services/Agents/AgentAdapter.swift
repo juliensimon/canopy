@@ -47,6 +47,48 @@ protocol AgentAdapter: Sendable {
     var savesTotals: Bool { get }
     /// - Parameter launcher: what starts the agent, sandbox included.
     func command(launcher: String, flags: String, conversation: Conversation) -> String
+
+    /// Its own files, for the sandbox. Take the names from what its program
+    /// reads, not from what it writes while you watch.
+    func ownFiles(in environment: AgentEnvironment) -> AgentFiles
+    /// A folder where it keeps something for every project that it later obeys,
+    /// and which parts of it are this session's.
+    func perProject(folder: String, repository: String?, in environment: AgentEnvironment) -> SandboxProfile.PerProject?
+    /// What it needs to run inside Canopy's sandbox.
+    /// - Parameter folders: those it works in, which it need not ask about.
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement
+}
+
+struct AgentFiles: Sendable {
+    /// Where it keeps conversations, logs and the like.
+    var state: [String]
+    var statePrefixes: [String] = []
+    /// In there, programs, what makes it run programs, and what changes what it
+    /// may do. Another session, perhaps without a sandbox, would obey it.
+    var protected: [String]
+    /// Folders where it puts copies of programs by the hash of what is in them,
+    /// and later runs those that are there. New ones have to come.
+    var addOnly: [String] = []
+    /// Folders where it makes worktrees of the person's repositories.
+    var worktrees: [String] = []
+    /// Names in there of what never holds a program, whatever the settings say.
+    var data: Set<String> = []
+    /// Its sign-in, which the other agents must not read.
+    var credentials: [String]
+    /// Addresses and passwords of its servers. One outside the sandbox does what
+    /// anyone who has them asks for, so no agent inside may read them.
+    var servers: [String] = []
+    /// Folders among those two that it will not start without, and a file
+    /// with what it would write in there itself.
+    var needed: [String] = []
+    var neededFile: (path: String, text: String)?
+}
+
+enum Confinement: Equatable, Sendable {
+    /// - Parameter flags: the person's, with what the agent needs in front.
+    case run(flags: String, environment: [String: String])
+    /// Why not, in words for the user.
+    case refuse(String)
 }
 
 enum Conversation: Equatable, Sendable {
@@ -64,10 +106,36 @@ extension AgentAdapter {
 
     func isValidId(_ id: String) -> Bool { UUID(uuidString: id) != nil }
 
+    func perProject(folder: String, repository: String?, in environment: AgentEnvironment) -> SandboxProfile.PerProject? { nil }
+
+    func confinement(flags: String, folders: [String], temporary: String, in environment: AgentEnvironment) -> Confinement {
+        .run(flags: flags, environment: [:])
+    }
+
+    /// A sign-in that can also name a command to run. It is written only to
+    /// renew it, which one with a plain key never needs.
+    func unlessRenewed(_ signIn: String) -> [String] {
+        let text = (try? String(contentsOfFile: signIn, encoding: .utf8)) ?? ""
+        return text.contains("\"oauth\"") ? [] : [signIn]
+    }
+
+    /// The first of these in the flags, `--name value` or `--name=value`, also
+    /// with quotes, which the shell takes away.
+    func flag(_ names: [String], in flags: String) -> String? {
+        flags.filter { !#""'\"#.contains($0) }.split(whereSeparator: \.isWhitespace).lazy.compactMap { word in
+            names.first { word == $0 || word.hasPrefix($0 + "=") }
+        }.first
+    }
+
     /// Joins the parts of a command that are there.
     func line(_ parts: String?...) -> String {
         parts.compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
+}
+
+extension String {
+    /// A path inside this folder.
+    func appendingPath(_ name: String) -> String { (self as NSString).appendingPathComponent(name) }
 }
 
 enum Agents {
