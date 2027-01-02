@@ -157,6 +157,42 @@ struct ContainerMountsTests {
         }
     }
 
+    /// In the main folder an agent can write such an entry itself. It must not
+    /// have chosen what the next container may change.
+    @Test(arguments: [false, true]) func aForgedWorktreeOpensNothing(pointsBack: Bool) async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            let git = ground.home + "/repo/.git"
+            let inside = ["worktrees/other/logs/a", "modules/sub/refs/a", "hooks/a/b", "objects/aa"]
+            for (number, place) in inside.enumerated() {
+                let part = "repo/.git/worktrees/forged\(number)"
+                try ground.write("\(git)/\(place)/.git\n", to: part + "/gitdir")
+                try ground.write("../..\n", to: part + "/commondir")
+                try fm.createDirectory(atPath: "\(git)/\(place)", withIntermediateDirectories: true)
+                if pointsBack { try ground.write("gitdir: \(ground.home)/\(part)\n", to: "repo/.git/\(place)/.git") }
+            }
+            for inMain in [false, true] {
+                let mounts = try mounts(state, ground, tab(state, ground, inMain: inMain))
+                for path in ["worktrees/other/logs/x", "worktrees/other/logs/a/x", "hooks/a/x", "hooks/x"] {
+                    #expect(!opens(git + "/" + path, mounts), "\(path), in the main folder: \(inMain)")
+                }
+                #expect(opens(git + "/objects/aa/x", mounts))
+                #expect(!mounts.contains { $0.target.hasPrefix(git + "/modules") })
+            }
+        }
+    }
+
+    /// One that only says that it is a worktree.
+    @Test func aFolderThatIsNoWorktreeIsLeftAlone() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            try ground.write("\(ground.home)/repo/src/a/.git\n", to: "repo/.git/worktrees/forged/gitdir")
+            try ground.write("code", to: "repo/src/a/file")
+            let mounts = try mounts(state, ground, tab(state, ground, inMain: true))
+            #expect(opens(ground.home + "/repo/src/a/file", mounts))
+        }
+    }
+
     /// A colon ends a path there, and the rest would be another place.
     @Test func aPathWithAColonIsRefused() async throws {
         try await withState { state, ground in

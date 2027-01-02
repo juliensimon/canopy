@@ -262,14 +262,17 @@ extension SandboxRules {
 
     /// The worktrees inside a folder, which are often in the repository's own.
     /// Git on the Mac obeys the `.git` file in each. Without the folder itself.
+    /// An agent can write an entry, so the folder has to agree, and none is in
+    /// the repository's `.git`.
     static func worktrees(of git: Git, inside folder: String) -> [String] {
-        guard let all = git.folder?.appendingPath("worktrees") else { return [] }
-        let folder = SandboxBackend.realResolvedPath(folder)
+        guard let repository = git.folder else { return [] }
+        let all = repository.appendingPath("worktrees"), folder = SandboxBackend.realResolvedPath(folder)
         return ((try? FileManager.default.contentsOfDirectory(atPath: all)) ?? []).compactMap { name in
             let part = all.appendingPath(name)
             guard let pointer = line(part.appendingPath("gitdir")) else { return nil }
             let place = resolved((pointer as NSString).deletingLastPathComponent, from: part)
-            return place != folder && isInside(place, folder) && kind(place) == S_IFDIR ? place : nil
+            guard place != folder, isInside(place, folder), !isInside(place, repository) else { return nil }
+            return Self.git(of: place) == Git(folder: repository, own: part, pointer: place.appendingPath(".git")) ? place : nil
         }.sorted()
     }
 

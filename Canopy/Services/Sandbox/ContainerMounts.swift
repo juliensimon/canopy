@@ -131,10 +131,14 @@ struct ContainerMounts {
     private mutating func addWorktrees(of git: SandboxRules.Git, inside root: String, except roots: [String]) {
         let worktrees = SandboxRules.worktrees(of: git, inside: root), others = worktrees.filter { !roots.contains($0) }
         for other in others { add(other, at: other, readOnly: true) }
+        /// Of the mounts around a folder, the innermost counts.
+        func isClosed(_ folder: String) -> Bool {
+            mounts.filter { folder == $0.target || folder.hasPrefix($0.target + "/") }.max { $0.target.count < $1.target.count }?.isReadOnly ?? true
+        }
         for worktree in worktrees {
             var folder = (worktree as NSString).deletingLastPathComponent
             while folder.hasPrefix(root + "/") {
-                if !others.contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) { add(folder, at: folder) }
+                if !isClosed(folder) { add(folder, at: folder) }
                 folder = (folder as NSString).deletingLastPathComponent
             }
         }
