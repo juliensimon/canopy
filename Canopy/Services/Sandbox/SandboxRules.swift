@@ -83,7 +83,8 @@ extension SandboxRules {
             writable: [folder, files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
             writablePrefixes: own.statePrefixes, added: added.writable,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
-            protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 },
+            protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
+                + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") },
             hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
             readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
@@ -244,18 +245,6 @@ extension SandboxRules {
     /// folder that has none, and would then choose what the next session may
     /// change. A worktree counts only if its repository knows it.
     static func git(of folder: String) -> Git {
-        func kind(_ path: String) -> mode_t? {
-            var found = stat()
-            return lstat(path, &found) == 0 ? found.st_mode & S_IFMT : nil
-        }
-        func line(_ path: String) -> String? {
-            guard kind(path) == S_IFREG, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func resolved(_ path: String, from folder: String) -> String {
-            SandboxBackend.realResolvedPath(path.hasPrefix("/") ? path : folder.appendingPath(path))
-        }
-
         var place = SandboxBackend.realResolvedPath(folder)
         while kind(place.appendingPath(".git")) == nil {
             guard place.count > 1 else { return Git() }
@@ -269,5 +258,32 @@ extension SandboxRules {
               let common = line(own.appendingPath("commondir")).map({ resolved($0, from: own) }),
               (own as NSString).deletingLastPathComponent == common.appendingPath("worktrees") else { return Git(pointer: found) }
         return Git(folder: common, own: own, pointer: found)
+    }
+
+    /// The worktrees inside a folder, which are often in the repository's own.
+    /// Git on the Mac obeys the `.git` file in each. Without the folder itself.
+    static func worktrees(of git: Git, inside folder: String) -> [String] {
+        guard let all = git.folder?.appendingPath("worktrees") else { return [] }
+        let folder = SandboxBackend.realResolvedPath(folder)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: all)) ?? []).compactMap { name in
+            let part = all.appendingPath(name)
+            guard let pointer = line(part.appendingPath("gitdir")) else { return nil }
+            let place = resolved((pointer as NSString).deletingLastPathComponent, from: part)
+            return place != folder && isInside(place, folder) && kind(place) == S_IFDIR ? place : nil
+        }.sorted()
+    }
+
+    private static func kind(_ path: String) -> mode_t? {
+        var found = stat()
+        return lstat(path, &found) == 0 ? found.st_mode & S_IFMT : nil
+    }
+
+    private static func line(_ path: String) -> String? {
+        guard kind(path) == S_IFREG, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func resolved(_ path: String, from folder: String) -> String {
+        SandboxBackend.realResolvedPath(path.hasPrefix("/") ? path : folder.appendingPath(path))
     }
 }

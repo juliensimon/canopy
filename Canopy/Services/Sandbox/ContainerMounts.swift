@@ -35,12 +35,18 @@ struct ContainerMounts {
     init(folder: String, repositories: [String], environment: AgentEnvironment, own: String, copies: String) throws {
         self.copies = copies
         try makeFolder(copies)
-        let git = SandboxRules.git(of: folder)
-        for root in ([folder] + repositories).map(SandboxBackend.realResolvedPath) {
-            mounts.append(Mount(source: root, target: root))
+        let git = SandboxRules.git(of: folder), roots = ([folder] + repositories).map(SandboxBackend.realResolvedPath)
+        for root in roots {
+            add(root, at: root)
             try addGit(in: root, own: git.own)
         }
+        for root in roots { addWorktrees(of: git, inside: root, except: roots) }
         try addClaude(environment, own: own)
+        // A folder after the one it is in.
+        mounts.sort { $0.target < $1.target }
+        if let path = mounts.flatMap({ [$0.source, $0.target] }).first(where: { $0.contains(":") }) {
+            throw Refusal(errorDescription: "\(path) has a colon in its name, and a container can't be given such a path. Rename it, or use another sandbox.")
+        }
     }
 
     // MARK: - Claude
@@ -120,6 +126,20 @@ struct ContainerMounts {
         }
     }
 
+    /// Other tabs' worktrees, if they are inside a folder that is mounted. The
+    /// folders in between are held in place like those of the repository.
+    private mutating func addWorktrees(of git: SandboxRules.Git, inside root: String, except roots: [String]) {
+        let worktrees = SandboxRules.worktrees(of: git, inside: root), others = worktrees.filter { !roots.contains($0) }
+        for other in others { add(other, at: other, readOnly: true) }
+        for worktree in worktrees {
+            var folder = (worktree as NSString).deletingLastPathComponent
+            while folder.hasPrefix(root + "/") {
+                if !others.contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) { add(folder, at: folder) }
+                folder = (folder as NSString).deletingLastPathComponent
+            }
+        }
+    }
+
     /// Git reads this one only if the repository says so. Then it must not be
     /// missing either.
     private mutating func addWorktreeSettings(in folder: String, of git: String) throws {
@@ -135,6 +155,7 @@ struct ContainerMounts {
     // MARK: - Steps
 
     private mutating func add(_ path: String, at target: String, readOnly: Bool = false) {
+        guard !mounts.contains(where: { $0.target == target }) else { return }
         mounts.append(Mount(source: SandboxBackend.realResolvedPath(path), target: target, isReadOnly: readOnly))
     }
 

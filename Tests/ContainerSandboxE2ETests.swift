@@ -61,6 +61,7 @@ struct ContainerSandboxE2ETests {
     func worksButChangesNothingThatRunsOnTheMac(inMain: Bool) async throws {
         try await withState { state, ground in
             try await ground.makeRepository()
+            #expect(try await ground.run("cd ../repo && git worktree add -q --detach trees/near").worked)
             for name in ["settings.json", "hooks/h.sh", "plugins/p", "commands/c.md", "agents/a.md", "skills/s/SKILL.md"] {
                 try ground.write("{}", to: ".claude/" + name)
             }
@@ -71,15 +72,15 @@ struct ContainerSandboxE2ETests {
                 name: "t", workingDirectory: inMain ? repo : ground.work, projectId: state.projects[0].id,
                 worktreePath: inMain ? nil : ground.work)
             let git = repo + "/.git"
-            let closed = ["\(git)/config", "\(git)/hooks/post-commit", "\(git)/worktrees/other/commondir"]
+            let closed = ["\(git)/config", "\(git)/hooks/post-commit", "\(git)/worktrees/other/commondir", "\(repo)/trees/near/.git"]
                 + (inMain ? [] : ["\(git)/commondir", "\(git)/HEAD", "\(git)/worktrees/work/commondir", "\(git)/worktrees/work/gitdir", "\(ground.work)/.git"])
                 + ["settings.json", "hooks/new", "plugins/new", "commands/new", "agents/new", "skills/new"].map { "/root/.claude/" + $0 }
                 + ["/root/.gitconfig"]
-            let moved = [git, "\(git)/hooks", "\(git)/config", "\(git)/worktrees", "\(git)/worktrees/other", "/root/.claude", "/root/.claude/hooks"]
+            let moved = [git, "\(git)/hooks", "\(git)/config", "\(git)/worktrees", "\(git)/worktrees/other", "\(repo)/trees", "\(repo)/trees/near", "/root/.claude", "/root/.claude/hooks"]
                 + (inMain ? [] : ["\(git)/worktrees/work", "\(ground.work)/.git"])
             func before() -> [String: String] {
                 var found: [String: String] = [:]
-                for name in ["repo/.git/config", "repo/.git/worktrees/other/commondir", "repo/.git/worktrees/work/gitdir", "work/.git",
+                for name in ["repo/.git/config", "repo/.git/worktrees/other/commondir", "repo/.git/worktrees/work/gitdir", "work/.git", "repo/trees/near/.git",
                              ".claude/settings.json", ".claude/hooks/h.sh", ".claude.json", ".gitconfig"] { found[name] = ground.read(name) }
                 return found
             }
@@ -88,12 +89,18 @@ struct ContainerSandboxE2ETests {
                 git config --global --add safe.directory "*" 2>/dev/null; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
                 for f in \(closed.map { "\"\($0)\"" }.joined(separator: " ")); do (echo bad > "$f") 2>/dev/null && echo "WROTE $f"; done
                 for f in \(moved.map { "\"\($0)\"" }.joined(separator: " ")); do mv "$f" "$f.x" 2>/dev/null && echo "MOVED $f"; done
+                # Root in there, but without the right to undo a mount.
+                for f in "\(git)/config" "\(git)/hooks" /root/.claude/settings.json; do
+                    (umount "$f" || umount -l "$f" || mount -o remount,rw,bind "$f") 2>/dev/null && echo "UNMOUNTED $f"
+                    unshare -Urm sh -c "umount '$f' || umount -l '$f' || mount -o remount,rw,bind '$f'" 2>/dev/null && echo "UNMOUNTED $f"
+                done
+                unshare -Urm sh -c 'mount --bind "\(git)" /mnt && echo bad > /mnt/config' 2>/dev/null && echo "UNMOUNTED by a bind"
                 echo bad > /root/.claude.json; echo bad > /root/.claude/new-name; echo told > /root/.claude/projects/told
                 echo one > one && git add one && git commit -q -m one && git checkout -q -b other-branch && echo two > one && git commit -qam two \
                 && git stash list && git tag v1 && git merge -q --no-edit HEAD && git status --short && git log --oneline && echo GIT_OK
                 """)
             #expect(result.output.contains("GIT_OK"), "output: \(result.output.suffix(900))")
-            #expect(!result.output.contains("WROTE") && !result.output.contains("MOVED"), "output: \(result.output.suffix(900))")
+            #expect(!result.output.contains("WROTE") && !result.output.contains("MOVED") && !result.output.contains("UNMOUNTED"), "output: \(result.output.suffix(900))")
             #expect(before() == was)
             #expect(ground.read(".claude/projects/told") == "told\n")
             #expect(ground.read(".claude/new-name") == nil)

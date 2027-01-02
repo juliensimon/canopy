@@ -21,12 +21,12 @@ struct ContainerMountsTests {
     }
 
     /// A tab in the worktree `work`, or in the main folder of its repository.
-    private func tab(_ state: AppState, _ ground: SandboxGround, inMain: Bool = false) -> SessionInfo {
-        let project = Project(name: "p", repositoryPath: ground.home + "/repo")
+    private func tab(_ state: AppState, _ ground: SandboxGround, inMain: Bool = false, worktree: String? = nil) -> SessionInfo {
+        let project = Project(name: "p", repositoryPath: ground.home + "/repo"), worktree = worktree ?? ground.work
         state.projects = [project]
         return SessionInfo(
-            name: "t", workingDirectory: inMain ? project.repositoryPath : ground.work, projectId: project.id,
-            worktreePath: inMain ? nil : ground.work)
+            name: "t", workingDirectory: inMain ? project.repositoryPath : worktree, projectId: project.id,
+            worktreePath: inMain ? nil : worktree)
     }
 
     /// Runs the command as the tab's shell would, with a `container` that tells
@@ -120,6 +120,49 @@ struct ContainerMountsTests {
             for folder in inMain ? ["repo/.git", "repo/.git/worktrees"] : ["repo/.git", "repo/.git/worktrees/work"] {
                 #expect(targets.contains(ground.home + "/" + folder), "\(folder)")
             }
+        }
+    }
+
+    /// Worktrees are often inside the repository's folder. Git on the Mac obeys
+    /// the `.git` file in each, and each can be another tab's.
+    @Test(arguments: [false, true]) func worktreesInsideStayTheirs(inMain: Bool) async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            #expect(try await ground.run("cd ../repo && for n in near own; do git worktree add -q --detach trees/a/$n; done").worked)
+            let trees = ground.home + "/repo/trees"
+            let mounts = try mounts(state, ground, tab(state, ground, inMain: inMain, worktree: trees + "/a/own"))
+            #expect(!opens(trees + "/a/near/.git", mounts))
+            #expect(!opens(trees + "/a/own/.git", mounts))
+            #expect(opens(trees + "/a/own/file", mounts) == !inMain)
+            #expect(opens(ground.home + "/repo/file", mounts))
+            #expect(opens(trees + "/a/new/file", mounts))
+            let targets = mounts.map(\.target)
+            #expect(Set(targets).isSuperset(of: [trees, trees + "/a", trees + "/a/near", trees + "/a/own"]))
+            // A folder after the one it is in, or it would be covered.
+            #expect(targets == targets.sorted())
+            #expect(Set(targets).count == targets.count)
+        }
+    }
+
+    /// Another tab's worktree, with this tab's in it. Holding the folders in
+    /// between must not open them.
+    @Test func aWorktreeAroundThisOneStaysClosed() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            #expect(try await ground.run("cd ../repo && git worktree add -q --detach t && git worktree add -q --detach t/a/own").worked)
+            let trees = ground.home + "/repo/t"
+            let mounts = try mounts(state, ground, tab(state, ground, worktree: trees + "/a/own"))
+            #expect(opens(trees + "/a/own/file", mounts))
+            for path in ["/.git", "/file", "/a/file", "/a/own/.git"] { #expect(!opens(trees + path, mounts), "\(path)") }
+        }
+    }
+
+    /// A colon ends a path there, and the rest would be another place.
+    @Test func aPathWithAColonIsRefused() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            #expect(try await ground.run("cd ../repo && git worktree add -q --detach 'a:b'").worked)
+            #expect(try #require(state.prepareContainer(for: tab(state, ground))).contains("repo/a:b"))
         }
     }
 

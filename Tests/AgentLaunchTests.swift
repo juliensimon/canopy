@@ -170,7 +170,7 @@ struct AgentLaunchTests {
     }
 
     /// Claude takes the last `--settings`, and Canopy's turns the sandbox on.
-    @Test(arguments: ["--settings '{}'", "--settings=x.json", "--verbose --settings x.json"])
+    @Test(arguments: ["--settings '{}'", "--settings=x.json", "--verbose --settings x.json", #""--settings" x.json"#, "'--settings=x.json'"])
     func claudesOwnSandboxCannotBeTurnedOffByFlags(flags: String) async throws {
         try await withState { state, dir in
             let session = SessionInfo(name: "s", workingDirectory: dir + "/work", agentFlags: flags, sandboxBackend: .claudeNative)
@@ -178,6 +178,11 @@ struct AgentLaunchTests {
             var without = session
             without.sandboxChoice = SandboxChoice(.off)
             #expect(command(state.launchPlan(for: without))?.contains(flags) == true)
+            // After this one, everything is text for Claude.
+            var text = session
+            text.agentFlags = "-- fix the tests"
+            let start = try #require(command(state.launchPlan(for: text)))
+            #expect(try #require(start.range(of: "--settings")).lowerBound < (try #require(start.range(of: "-- fix"))).lowerBound)
         }
     }
 

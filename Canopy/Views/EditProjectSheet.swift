@@ -375,7 +375,7 @@ enum SandboxBackendUI {
         case .dockerSbx:
             return "Runs Claude in a Docker microVM, always without permission prompts. Legacy: Canopy does not resume the conversation, which stays inside the VM. Type /resume to pick it up. It can change the repository's git settings and hooks, which run on your Mac when you use git."
         case .appleContainer:
-            return "Runs Claude in a lightweight VM. It can change this folder, its repository and your Claude conversations. It can read your Claude and git settings, and nothing else on your Mac. The strongest option. Requires macOS 26+ on Apple silicon and a built image."
+            return "Runs Claude in a lightweight VM. It can change this folder, its repository and your Claude conversations. It can read your Claude and git settings, and nothing else on your Mac. The strongest option, with a worktree: in a repository's main folder it can still change how git works there. Requires macOS 26+ on Apple silicon and a built image."
         }
     }
 

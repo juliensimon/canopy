@@ -105,9 +105,10 @@ extension AgentAdapter {
         return text.contains("\"oauth\"") ? [] : [signIn]
     }
 
-    /// The first of these in the flags, `--name value` or `--name=value`.
+    /// The first of these in the flags, `--name value` or `--name=value`, also
+    /// with quotes, which the shell takes away.
     func flag(_ names: [String], in flags: String) -> String? {
-        flags.split(whereSeparator: \.isWhitespace).lazy.compactMap { word in
+        flags.filter { !#""'\"#.contains($0) }.split(whereSeparator: \.isWhitespace).lazy.compactMap { word in
             names.first { word == $0 || word.hasPrefix($0 + "=") }
         }.first
     }

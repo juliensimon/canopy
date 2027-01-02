@@ -359,6 +359,29 @@ struct SandboxLaunchTests {
         }
     }
 
+    /// Worktrees are often inside the repository's folder, and git on the Mac
+    /// obeys the `.git` file in each.
+    @Test func aMainFolderLeavesItsWorktreesConnected() async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            let repo = ground.home + "/repo"
+            #expect(try await ground.run("cd ../repo && git worktree add -q --detach trees/a/near").worked)
+            let profile = try ground.save(state.sandboxProfile(for: session(.pi, in: repo)))
+            for command in [
+                "echo 'gitdir: /x' > trees/a/near/.git", "rm -f trees/a/near/.git", "mv trees/a/near/.git trees/a/near/g",
+                "mv trees/a/near trees/a/n", "mv trees/a trees/b", "mv trees t",
+            ] {
+                #expect(try await !ground.run("cd ../repo && " + command, in: profile).worked, "\(command)")
+            }
+            // Agents make worktrees themselves, and change files in those there are.
+            #expect(try await ground.run("cd ../repo/trees/a/near && git status").worked)
+            for command in ["echo a > trees/a/near/f", "git worktree add -q --detach trees/a/new"] {
+                let result = try await ground.run("cd ../repo && " + command, in: profile)
+                #expect(result.worked, "\(command): \(result.output)")
+            }
+        }
+    }
+
     // MARK: - Which git folder
 
     @Test func theGitFolderIsFound() async throws {

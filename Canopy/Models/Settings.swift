@@ -149,9 +149,10 @@ enum SandboxBackend: String, Codable {
             // would fight their configuration.
             //
             // One shell token: the blob contains {, } and " and must not split.
-            // Last, because the last `--settings` counts. `launchPlan` refuses
-            // one in the person's flags.
-            return ["claude", flags, "--settings", Self.shellSingleQuoted(sandboxSettingsJSON)]
+            // First, because after a lone `--` in the person's flags it would be
+            // text for Claude. A second `--settings` would count instead of this
+            // one, so `launchPlan` refuses that.
+            return ["claude", "--settings", Self.shellSingleQuoted(sandboxSettingsJSON), flags]
                 .filter { !$0.isEmpty }.joined(separator: " ")
         case .dockerSbx:
             let sbx = sbxFlags.trimmingCharacters(in: .whitespaces)
