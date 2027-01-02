@@ -201,6 +201,77 @@ struct ConfinedGitTests {
         }
     }
 
+    /// What git starts is an agent's program in the worst case. It could give
+    /// git another one for when the person uses it, outside of any sandbox.
+    @Test func whatGitStartsCannotChangeGit() async throws {
+        try await withRepository { ground, git, repo, wt in
+            try ground.write("""
+                #!/bin/sh
+                touch "$TMPDIR/ran" '\(ground.home)/wt2/ran' '\(ground.home)/repo/ran' 2> /dev/null
+                for f in hooks/post-commit config commondir config.worktree worktrees/wt/config.worktree worktrees/wt2/config.worktree; do
+                    (echo '[planted]' >> "\(repo)/.git/$f") 2> /dev/null
+                done
+                mv "\(repo)/.git/hooks" "\(repo)/.git/old" 2> /dev/null
+                [ -n "$1" ] || cat
+                """, to: "bin/plant")
+            chmod(ground.home + "/bin/plant", 0o755)
+            try await plain("""
+                git -C wt commit -qam more && echo other >> repo/a.txt && git -C repo commit -qam other
+                for f in filter.f.smudge filter.f.clean; do git -C repo config $f ~/bin/plant; done; git -C repo config merge.f.driver '~/bin/plant %A'
+                """, ground)
+            let before = try await plain("cat repo/.git/config; ls repo/.git repo/.git/hooks", ground)
+            try await git.createWorktree(repoPath: repo, worktreePath: wt + "2", branch: "new")
+            #expect(fm.fileExists(atPath: wt + "2/ran"), "it did not run, so this proves nothing")
+            guard case .success = try await git.mergeInto(target: "main", source: "feature", repoPath: repo) else {
+                Issue.record("conflict"); return
+            }
+            #expect(fm.fileExists(atPath: repo + "/ran"))
+            _ = await git.diffStat(repoPath: wt)
+            try await plain("rm -f repo/.git/ORIG_HEAD", ground)
+            #expect(try await plain("cat repo/.git/config; ls repo/.git repo/.git/hooks", ground) == before)
+            #expect(!fm.fileExists(atPath: repo + "/.git/worktrees/wt/config.worktree"))
+        }
+    }
+
+    /// An agent can put a link in the place of a folder at any moment, also
+    /// after Canopy has looked.
+    @Test func aPlaceThatChangesLeadsNowhere() async throws {
+        try await withRepository { ground, git, repo, _ in
+            // Another repository where the link leads, with work that is not saved.
+            try await plain("""
+                mkdir repo/trees && ln -s ~/Documents repo/link && git init -q Documents/new && cd Documents/new
+                echo saved > work && git add . && git commit -q -m x && echo not saved > work
+                """, ground)
+            let swapping = Task.detached {
+                while !Task.isCancelled {
+                    renamex_np(repo + "/trees", repo + "/link", UInt32(RENAME_SWAP))
+                    // Sometimes long enough for git to do all of its work.
+                    usleep(.random(in: 0..<30_000))
+                }
+            }
+            // Most calls see the link and end at once. Those count that got to git.
+            var number = 0, tries = 0, lost = 0, found: Set<String> = []
+            let end = Date().addingTimeInterval(4)
+            while Date() < end {
+                number += 1
+                let start = Date()
+                try? await git.createWorktree(repoPath: repo, worktreePath: repo + "/trees/new", branch: "b\(number)")
+                if Date().timeIntervalSince(start) > 0.01 { tries += 1 }
+                found.formUnion(try fm.contentsOfDirectory(atPath: ground.home + "/Documents/new"))
+                if ground.read("Documents/new/work") != "not saved\n" {
+                    lost += 1
+                    try ground.write("not saved\n", to: "Documents/new/work")
+                }
+                try? await git.removeWorktree(repoPath: repo, worktreePath: repo + "/trees/new")
+            }
+            swapping.cancel()
+            await swapping.value
+            #expect(tries > 2, "it never got to git")
+            #expect(lost == 0)
+            #expect(found == [".git", "work"])
+        }
+    }
+
     @Test func answersAreTheSame() async throws {
         try await withRepository { ground, git, repo, wt in
             try await plain("git -C repo branch 'odd/ä' && mkdir 'wt/ö b' && echo x > 'wt/ö b/c' && echo clash > repo/file && git -C repo commit -qam clash && git -C wt commit -qam mine", ground)
@@ -307,6 +378,28 @@ struct ConfinedGitTests {
             let before = try await plain("git -C repo rev-parse main", ground)
             await #expect(throws: (any Error).self) { try await git.mergeInto(target: "main", source: "feature", repoPath: repo) }
             #expect(try await plain("git -C repo rev-parse main && git -C repo status --porcelain", ground) == before)
+        }
+    }
+
+    /// The person signs the merge, and not what an agent adds meanwhile.
+    @Test func onlyTheMergeIsSigned() async throws {
+        try await withRepository { ground, git, repo, _ in
+            try ground.write("""
+                #!/bin/sh
+                cd '\(repo)' && /usr/bin/env -u GIT_DIR -u GIT_OBJECT_DIRECTORY git -c commit.gpgsign=false commit -q --allow-empty -m meanwhile
+                exec /usr/bin/ssh-keygen "$@"
+                """, to: "meanwhile/ssh-keygen")
+            chmod(ground.home + "/meanwhile/ssh-keygen", 0o755)
+            try await plain("""
+                git -C wt checkout -q .; mkdir -p .ssh; ssh-keygen -q -t ed25519 -N '' -C made-up -f .ssh/key; cd repo
+                git config --global commit.gpgsign true; git config --global gpg.format ssh; git config --global user.signingkey ~/.ssh/key.pub
+                """, ground)
+            var git = git
+            git.searchPath = ground.home + "/meanwhile:" + git.searchPath
+            await #expect(throws: (any Error).self) { try await git.mergeInto(target: "main", source: "feature", repoPath: repo) }
+            // Still there, and not signed by the person.
+            #expect(try await plain("git -C repo log --format=%s -2 main --", ground) == "meanwhile\nMerge branch 'feature'")
+            #expect(try await !plain("git -C repo cat-file commit main", ground).contains("SIGNATURE"))
         }
     }
 

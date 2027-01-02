@@ -152,6 +152,9 @@ struct SandboxProfile: Equatable, Sendable {
         text.map { #".^$*+?()[]{}|\"#.contains($0) ? "\\\($0)" : String($0) }.joined()
     }
 
+    /// A folder as `text` names it.
+    static func subpath(_ path: String) -> String { filter("subpath", path) }
+
     private static func filter(_ kind: String, _ value: String) -> String {
         "(\(kind) \"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\")"
     }

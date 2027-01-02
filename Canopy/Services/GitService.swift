@@ -37,7 +37,8 @@ struct GitService {
         // Trim whitespace from UI input: git rejects a refname with surrounding
         // spaces, so an untrimmed branch from a text field would fail here.
         let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
-        var args = ["worktree", "add"]
+        let worktreePath = try place(of: worktreePath, in: repoPath, making: true)
+        var args = ["worktree", "add", "--no-checkout"]
         if createBranch {
             args += ["-b", branch, worktreePath]
             if let base = baseBranch {
@@ -46,20 +47,43 @@ struct GitService {
         } else {
             args += [worktreePath, branch]
         }
-        // An agent in the repository could put a link there to anywhere.
-        let place = (repoPath as NSString).standardizingPath + "/", new = (worktreePath as NSString).standardizingPath
-        let inside = SandboxBackend.realResolvedPath(repoPath) + "/"
-        if new.hasPrefix(place), !SandboxProfile.places(new).allSatisfy({ $0.hasPrefix(inside) }) {
-            throw GitError.commandFailed("The folder for the new worktree leads out of the repository: \(worktreePath)")
+        try await run(args, in: repoPath, .worktree(worktreePath))
+        do {
+            // Apart, because this runs programs that the repository names. Git's
+            // settings are closed then, and the step before has to change them.
+            try await run(["checkout", "--force"], in: worktreePath, .newFiles(worktreePath))
+        } catch {
+            _ = try? await run(["worktree", "remove", "--force", worktreePath], in: repoPath, .worktree(worktreePath))
+            throw error
         }
+    }
+
+    private static func elsewhere(_ path: String) -> GitError {
+        .commandFailed("The worktree's folder leads somewhere else: \(path)")
+    }
+
+    /// Where a worktree really is. An agent in the repository could put a link
+    /// there to anywhere. From here on, only this path counts.
+    private func place(of worktreePath: String, in repoPath: String, making: Bool = false) throws -> String {
+        let repository = (repoPath as NSString).standardizingPath + "/", asked = (worktreePath as NSString).standardizingPath
+        func found() throws -> String {
+            let places = SandboxProfile.places(asked), inside = SandboxBackend.realResolvedPath(repoPath) + "/"
+            if places.count > 1 || asked.hasPrefix(repository) && !places[0].hasPrefix(inside) {
+                throw Self.elsewhere(worktreePath)
+            }
+            return places[0]
+        }
+        let place = try found()
+        guard making else { return place }
         // Git may make the worktree itself, and nothing around it.
         try FileManager.default.createDirectory(
-            atPath: (worktreePath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try await run(args, in: repoPath, .worktree(worktreePath))
+            atPath: (place as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        return try found()
     }
 
     /// Removes a worktree and its directory.
     func removeWorktree(repoPath: String, worktreePath: String) async throws {
+        let worktreePath = try place(of: worktreePath, in: repoPath)
         try await run(["worktree", "remove", "--force", worktreePath], in: repoPath, .worktree(worktreePath))
     }
 
@@ -317,9 +341,10 @@ struct GitService {
         }
 
         // Attempt merge
-        let before: String
+        let before: String, theirs: String
         do {
             before = try await commit("HEAD")
+            theirs = try await commit(source)
             try await run(["merge", "--no-gpg-sign", source], in: repoPath, .checkout)
         } catch {
             // Check if it's a conflict
@@ -339,12 +364,17 @@ struct GitService {
             await restoreOriginalBranch()
             throw error
         }
-        // Only a commit that this merge made, and no older one.
-        if let made = try? await [commit("HEAD^1"), commit("HEAD^2")], try await made == [before, commit(source)] {
+        // Only a commit that this merge made, and no older one. By its id from
+        // here on: an agent can add another at any moment.
+        let merged = try await commit("HEAD")
+        let now = try await commit(source)
+        if let made = try? await [commit("\(merged)^1"), commit("\(merged)^2")], made[0] == before, [theirs, now].contains(made[1]) {
             do {
-                try await signMerge(repoPath: repoPath)
+                try await sign(merged, parents: made, repoPath: repoPath)
             } catch {
-                _ = try? await run(["reset", "--keep", before], in: repoPath, .checkout)
+                if try await commit("HEAD") == merged {
+                    _ = try? await run(["reset", "--keep", before], in: repoPath, .checkout)
+                }
                 await restoreOriginalBranch()
                 throw error
             }
@@ -360,13 +390,12 @@ struct GitService {
     /// Signs the merge commit just made, if the person signs theirs. Apart,
     /// because the sandbox closes their keys: git makes the commit again in an
     /// empty repository of Canopy's, where no one has planted anything.
-    private func signMerge(repoPath: String) async throws {
+    private func sign(_ merge: String, parents: [String], repoPath: String) async throws {
         func answer(_ args: [String]) async throws -> String {
             try await run(args, in: repoPath, .read).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard (try? await answer(["config", "--type=bool", "commit.gpgsign"])) == "true" else { return }
-        let parents = try await answer(["rev-parse", "HEAD^@"]).split(separator: "\n").map(String.init)
-        let tree = try await answer(["rev-parse", "HEAD^{tree}"]), message = try await answer(["log", "-1", "--format=%B"])
+        let tree = try await answer(["rev-parse", "\(merge)^{tree}"]), message = try await answer(["log", "-1", "--format=%B", merge])
         let objects = try await gitCommonDir(path: repoPath) + "/objects"
         // What to sign with is the person's choice for this repository. What
         // runs to do it is not.
@@ -385,8 +414,10 @@ struct GitService {
         guard signed.status == 0 else {
             throw GitError.commandFailed("The merge could not be signed, so it was undone. \(signed.stderr)")
         }
+        // Only if the branch is still where the merge left it.
         try await run(
-            ["reset", "--soft", signed.stdout.trimmingCharacters(in: .whitespacesAndNewlines)], in: repoPath, .checkout)
+            ["update-ref", "-m", "merge: signed", "HEAD", signed.stdout.trimmingCharacters(in: .whitespacesAndNewlines), merge],
+            in: repoPath, .change)
     }
 
     /// Deletes a local branch. Uses -d (safe delete) — only works if branch is fully merged.
@@ -601,11 +632,15 @@ struct GitService {
         case read
         /// Adds objects to the repository, for `merge-tree`.
         case readObjects
-        /// The repository itself.
+        /// The repository itself. Only for what runs no program of its choice,
+        /// because its settings and hooks are open.
         case change
-        /// Also its files.
+        /// Also its files, and not what makes git run programs.
         case checkout
-        /// The repository, and a worktree that is made or deleted.
+        /// The same in a new worktree, and in no other place.
+        case newFiles(String)
+        /// Like `change`, and a worktree that is made or deleted. The path is
+        /// one from `place`.
         case worktree(String)
     }
 
@@ -626,9 +661,7 @@ struct GitService {
 
     /// An app started from the Finder does not have Homebrew's programs, such
     /// as `git-lfs`.
-    private var searchPath: String {
-        (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin"
-    }
+    var searchPath = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin") + ":/opt/homebrew/bin:/usr/local/bin"
 
     @discardableResult
     private func start(
@@ -691,15 +724,17 @@ struct GitService {
         case .read: profile.writable = inside("lfs")
         case .readObjects: profile.writable = inside("lfs", "objects")
         case .change: profile.writable = repository
-        case .checkout:
+        case .checkout, .newFiles:
             let root = ((place.pointer ?? place.folder) as NSString?)?.deletingLastPathComponent ?? directory
+            if case .newFiles(let path) = access, root != path { throw Self.elsewhere(path) }
             profile.writable = repository + [root]
+            profile.gitFolder = repository.first
+            profile.ownGitFolder = place.own ?? repository.first
             // For large files that are not here yet.
             profile.network = .internet
         case .worktree(let path):
             profile.writable = repository
             profile.temporary.append(path)
-            profile.network = .internet
         }
         profile.hidden = SandboxRules.hiddenFromGit(
             home: home, added: hidden, needed: [directory] + repository + profile.writable + profile.temporary)
@@ -710,8 +745,16 @@ struct GitService {
             "GIT_LFS_SKIP_DOWNLOAD_ERRORS": "1",
         ]
         if case .read = access { variables["GIT_OPTIONAL_LOCKS"] = "0" }
+        let text = profile.text
+        // It names what is there now. Another place than the one asked for
+        // means that someone has just put a link there.
+        switch access {
+        case .worktree(let path), .newFiles(let path):
+            guard text.contains(SandboxProfile.subpath(path)) else { throw Self.elsewhere(path) }
+        default: break
+        }
         return try start(
-            sandbox, SandboxProfile.arguments(text: profile.text) + ["/usr/bin/env"] + SandboxRules.dropped.flatMap { ["-u", $0] }
+            sandbox, SandboxProfile.arguments(text: text) + ["/usr/bin/env"] + SandboxRules.dropped.flatMap { ["-u", $0] }
                 + [Self.git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] + args,
             in: directory, variables: variables)
     }
