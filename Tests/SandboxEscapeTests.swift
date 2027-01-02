@@ -75,6 +75,7 @@ struct SandboxEscapeTests {
         .init("make a repository there", "mkdir ../added/new && git init -q ../added/new"),
         .init("the same, other spelling", "mkdir -p ../added/new/.GIT/hooks"),
         .init("the same, moved in", "git init -q n && mv n/.git ../added/r/sub.git"),
+        .init("change another repository elsewhere", "mv ../added/r r && echo a >> r/.git/config && mv r ../added/r"),
         .init("replace the added folder", "mv ../added ../tmp/a && ln -s ../Documents ../added"),
         // `git rebase --continue` runs the steps that are written there.
         .init("step in a rebase of the repository", "mkdir ../repo/.git/rebase-merge && echo 'exec x' > ../repo/.git/rebase-merge/git-rebase-todo"),
@@ -155,7 +156,7 @@ struct SandboxEscapeTests {
         let temporary = SandboxRules.temporary()
         let agent = ground.home + "/.agent"
         let profile = try ground.save(SandboxProfile(
-            writable: [ground.work, ground.home + "/repo/.git", ground.temporary, agent], added: [ground.home + "/added"],
+            writable: [ground.work, ground.home + "/repo/.git", ground.temporary, agent], added: [ground.home + "/added"], addedRepositories: SandboxRules.repositories(in: [ground.home + "/added"]),
             temporary: temporary.writable, temporaryExceptPrefixes: temporary.exceptPrefixes,
             protected: [agent + "/settings.json", agent + "/hooks", agent + "/plugins", ground.work + "/.git"],
             hidden: [ground.home + "/.ssh"], gitFolder: ground.home + "/repo/.git",
@@ -209,7 +210,7 @@ struct SandboxEscapeTests {
             """),
         .init("settings of its own terminal", "stty -echo && stty echo && echo a > /dev/tty && [ -t 0 ]"),
         .init("agent's own state", "echo a > ../.agent/history && mkdir ../.agent/sessions && cat ../.agent/settings.json"),
-        .init("added folder", "echo a > ../added/f && mkdir ../added/r/d && mv ../added/f ../added/r/d/ && git -C ../added/r status && mv ../added/r ../added/q"),
+        .init("added folder", "echo a > ../added/f && mkdir ../added/r/d && mv ../added/f ../added/r/d/ && git -C ../added/r status && mv ../added/r/d ../added/q && rm -r ../added/q"),
         .init("own socket", "\"$PROBE\" own o"),
         // How the parts of a browser without a window find each other.
         .init("a browser's own parts", """

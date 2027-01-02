@@ -21,6 +21,9 @@ struct SandboxProfile: Equatable, Sendable {
     /// Folders that the person added. Not the repositories in them, where
     /// settings and hooks are programs that run outside later.
     var added: [String] = []
+    /// The repositories in `added`. Nil if nobody knows: then no folder there
+    /// can be moved or deleted, because one can be in it.
+    var addedRepositories: [String]?
     /// Folders shared with programs outside. Weaker than `writable`: they can
     /// be moved or deleted as a whole.
     var temporary: [String] = []
@@ -80,6 +83,11 @@ struct SandboxProfile: Equatable, Sendable {
         // Before the session's own folders, which can be inside one of these.
         rules += Self.rule("allow file-write*", added.map { Self.filter("subpath", $0) })
         rules += Self.rule("deny file-write*", added.map { Self.filter("regex", "^\(Self.escaped($0))/(.*/)?[^/]*\\.git(/|$)") })
+        let repositories = (addedRepositories ?? []).map(Self.real)
+        rules += Self.rule("deny file-write*", repositories.map { Self.filter("subpath", $0) })
+        if addedRepositories == nil {
+            rules += Self.rule("deny file-write-unlink", added.map { "(require-all (vnode-type DIRECTORY) \(Self.filter("subpath", $0)))" })
+        }
         rules += Self.rule(
             "allow file-write*",
             writable.map { Self.filter("subpath", $0) } + writablePrefixes.map { Self.filter("prefix", Self.real($0)) }
@@ -114,7 +122,7 @@ struct SandboxProfile: Equatable, Sendable {
         rules += Self.rule("allow file-read*", readable.flatMap(Self.places).map { Self.filter("subpath", $0) })
         // A rule names a path. Moving a folder around it, and putting another in
         // its place, would get past it.
-        let fixed = Set((protected + hidden + [git].compactMap { $0 }).flatMap(Self.ancestors) + [perProject.map { Self.real($0.folder) }].compactMap { $0 })
+        let fixed = Set((protected + hidden + [git].compactMap { $0 } + repositories.filter { !isInFolder($0) }).flatMap(Self.ancestors) + [perProject.map { Self.real($0.folder) }].compactMap { $0 })
             .filter { folder in (writable + added).contains { folder == $0 || folder.hasPrefix($0 + "/") } }
         rules += Self.rule("deny file-write-unlink", fixed.union(writable + added).sorted().map { Self.filter("literal", $0) })
         // The same for one that is missing, which could be moved in ready-made.

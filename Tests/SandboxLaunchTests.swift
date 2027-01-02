@@ -471,6 +471,19 @@ struct SandboxLaunchTests {
         }
     }
 
+    @Test func repositoriesInAddedFoldersAreFoundAtTheStart() async throws {
+        try await withState { state, ground in
+            let made = try await ground.run("mkdir -p ../shared/plain && git init -q ../shared/one")
+            try #require(made.worked)
+            state.settings.sandboxWritable = [ground.home + "/shared"]
+            let one = session(.codex, in: ground.work)
+            #expect(await state.prepareSandbox(for: one) == nil)
+            let profile = state.sandboxFiles(of: one.id).profile
+            #expect(try await !ground.run("mv ../shared/one m", in: profile).worked)
+            #expect(try await ground.run("mv ../shared/plain ../shared/other && rm -r ../shared/other", in: profile).worked)
+        }
+    }
+
     /// Tabs from before this was saved get it once, and keep it.
     @Test func aTabFromAnOlderVersionRemembersItsFolder() async throws {
         try await withState { state, ground in

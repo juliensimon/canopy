@@ -106,7 +106,7 @@ The agent and every command it starts run under `sandbox-exec`, with a list of r
 | **It can't change** | git hooks and git settings, the agent's own settings, plugins, skills and hooks, Claude's notes and conversations of other projects, the `.git` file of any worktree, and what is checked out or staged in the repository's other worktrees, if they were there when the session started |
 | **It can't do** | open or control other apps, see the clipboard, signal or inspect other programs, type into another tab, talk to Docker, Apple's containers, the iOS Simulator, tmux or your SSH agent, turn a folder without a repository into one, leave a job behind for macOS to start |
 
-In **Settings → Agents**, or for one project, you can add folders that agents may change, and files and folders they can't read.
+In **Settings → Agents**, or for one project, you can add folders that agents may change, and files and folders they can't read. The git repositories in an added folder stay as they are, if they were there when the session started. In a folder with more than 100,000 files, agents can't move or delete folders.
 
 - **Signing in**: Claude's usual sign-in is in the Keychain, which the sandbox closes. So Claude asks once for a token, and Canopy keeps it in the Keychain. Not needed with an API key. Sign in to Vibe, Pi and OpenCode first in a session with the sandbox off
 - **Pushing**: off, because an agent that can use your SSH agent or GitHub sign-in can use them everywhere, also to sign in to this Mac if Remote Login is on. You can allow it in the project's settings
@@ -121,7 +121,7 @@ In **Settings → Agents**, or for one project, you can add folders that agents 
 - Change what is checked out in a worktree that was made after the session started, and in submodules of the main folder
 - Put something on your clipboard. Look at what you paste into a shell
 - Change package caches and temporary files that other programs use later
-- Make other repositories inside its folder. Git obeys their settings when you use it there, or in the folder around them
+- Make other repositories inside its folder, or move some into a folder you added. Git obeys their settings when you use it there, or in the folder around them
 - Change project files that run commands, such as a `Makefile`, `.githooks` or `.mcp.json`. Look at the diff before you run them
 - Change its own files. A tool server added to `~/.claude.json` also starts in a Claude without a sandbox. The same goes for the sign-in file of Pi and OpenCode, if it is a sign-in that has to be renewed
 - Leave behind a copy of a Vibe plugin that you don't have yet, if it knows exactly what will be in it. Vibe doesn't look into copies that are there

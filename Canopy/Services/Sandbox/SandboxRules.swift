@@ -76,7 +76,7 @@ extension SandboxRules {
     /// What an agent in a folder may touch.
     static func profile(
         agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String,
-        added: SandboxAdditions = SandboxAdditions(), sshSocket: String? = nil, in environment: AgentEnvironment
+        added: SandboxAdditions = SandboxAdditions(), repositories: [String]? = nil, sshSocket: String? = nil, in environment: AgentEnvironment
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), shared = temporary()
         var git = git(of: folder), closed: [String] = []
@@ -95,7 +95,7 @@ extension SandboxRules {
         let servers = Agents.all.flatMap { $0.ownFiles(in: environment).servers }
         var profile = SandboxProfile(
             folder: folder, writable: [files.temporary] + [git.folder].compactMap { $0 } + own.state + caches(home: environment.home),
-            writablePrefixes: own.statePrefixes, added: added.writable,
+            writablePrefixes: own.statePrefixes, added: added.writable, addedRepositories: repositories,
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 }
                 + worktrees(of: git, inside: folder).map { $0.appendingPath(".git") }
@@ -293,6 +293,33 @@ extension SandboxRules {
             guard place != folder, isInside(place, folder), !isInside(place, repository) else { return nil }
             return Self.git(of: place) == Git(folder: repository, own: part, pointer: place.appendingPath(".git")) ? place : nil
         }.sorted()
+    }
+
+    /// Every repository in some folders: its `.git`, or the folder itself if it
+    /// is a bare one. Nil if there is too much to search or to read it all.
+    static func repositories(in folders: [String], limit: Int = 100_000) -> [String]? {
+        guard !folders.isEmpty else { return [] }
+        var paths: [UnsafeMutablePointer<CChar>?] = folders.map { strdup(SandboxBackend.realResolvedPath($0)) } + [nil]
+        defer { paths.forEach { free($0) } }
+        guard let search = fts_open(&paths, FTS_PHYSICAL | FTS_NOSTAT | FTS_NOCHDIR, nil) else { return nil }
+        defer { fts_close(search) }
+        var found: [String] = [], count = 0
+        while let entry = fts_read(search) {
+            let info = Int32(entry.pointee.fts_info)
+            if [FTS_DNR, FTS_ERR, FTS_NS].contains(info) { return nil }
+            if info == FTS_DP { continue }
+            count += 1
+            guard count <= limit else { return nil }
+            let path = String(cString: entry.pointee.fts_path), name = (path as NSString).lastPathComponent.lowercased()
+            if name.hasSuffix(".git") {
+                found.append(path)
+                fts_set(search, entry, FTS_SKIP)
+            } else if name == "head" {
+                let folder = (path as NSString).deletingLastPathComponent
+                if missingForARepository(in: folder) == nil { found.append(folder) }
+            }
+        }
+        return found
     }
 
     /// Git also takes a folder itself for a repository, if it has a `HEAD`, and

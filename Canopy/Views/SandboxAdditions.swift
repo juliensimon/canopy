@@ -31,7 +31,7 @@ struct SandboxAdditionsEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             SandboxFolderList(
                 title: "Agents may also change", paths: $folders.writable, inherited: inherited.writable,
-                note: "Files in these folders, but not the git repositories there: an agent can't commit or add a hook.",
+                note: "Files in these folders, but not the git repositories there: an agent can't commit or add a hook. In a folder with more than 100,000 files, it can't move or delete folders either.",
                 message: "Choose folders that agents in Canopy's sandbox may change", choosesFiles: false,
                 problem: { SandboxRules.problem(withWritable: $0, configDir: appState.configDir, in: appState.knownEnvironment) })
             SandboxFolderList(

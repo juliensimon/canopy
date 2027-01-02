@@ -115,7 +115,7 @@ struct HelpView: View {
                             • Use services on this Mac, such as a local database.
                             • Move every branch of the repository, including main.
                             • Change package caches and temporary files that other programs use later.
-                            • Make other repositories inside its folder. Git obeys their settings when you use it there, or in the folder around them. This goes for containers too.
+                            • Make other repositories inside its folder, or move some into a folder you added. Git obeys their settings when you use it there, or in the folder around them. This goes for containers too.
                             • Put something on your clipboard. Look at what you paste into a shell.
                             • Change project files that run commands, such as a Makefile, .githooks or .mcp.json. Look at the diff before you run them.
                             • Change its own files. A tool server added to ~/.claude.json also starts in a Claude without a sandbox. The same goes for the sign-in file of Pi and OpenCode, if it is a sign-in that has to be renewed.

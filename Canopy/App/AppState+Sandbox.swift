@@ -9,11 +9,11 @@ extension AppState {
         sandboxFiles(of: id).remove()
     }
 
-    func sandboxProfile(for session: SessionInfo, sshSocket: String? = nil) -> SandboxProfile {
+    func sandboxProfile(for session: SessionInfo, repositories: [String]? = nil, sshSocket: String? = nil) -> SandboxProfile {
         guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
         return SandboxRules.profile(
             agent: agent, folder: session.realDirectory ?? SandboxBackend.realResolvedPath(session.workingDirectory), files: sandboxFiles(of: session.id),
-            configDir: configDir, added: sandboxAdditions(for: session), sshSocket: sshSocket, in: knownEnvironment)
+            configDir: configDir, added: sandboxAdditions(for: session), repositories: repositories, sshSocket: sshSocket, in: knownEnvironment)
     }
 
     /// What the person added to the sandbox. A folder that is not there, such as
@@ -93,9 +93,12 @@ extension AppState {
                 chmod(file.path, 0o600)
             }
             let access = sandboxAdditions(for: session).allowsPush ? await pushAccess() : nil
+            // Can take a second or two in a large folder.
+            let added = sandboxAdditions(for: session).writable
+            let repositories = await Task.detached { SandboxRules.repositories(in: added) }.value
             // Asking took time.
             if let reason = leadsElsewhere(session) { return reason }
-            try sandboxFiles(of: session.id).write(sandboxProfile(for: session, sshSocket: access?.sshSocket).text)
+            try sandboxFiles(of: session.id).write(sandboxProfile(for: session, repositories: repositories, sshSocket: access?.sshSocket).text)
             try prepareGitHub(for: session, access)
             return nil
         } catch {

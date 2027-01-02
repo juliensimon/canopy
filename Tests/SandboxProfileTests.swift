@@ -213,6 +213,49 @@ struct SandboxProfileTests {
         #expect(try await !ground.run("echo no > ../shared/claude-501/other", in: profile).worked)
     }
 
+    /// Git runs what the settings of a repository say, also later and outside.
+    /// The rule for `.git` is about a path, so the folders around it have to stay.
+    @Test func aRepositoryInAnAddedFolderCannotBeChangedElsewhere() async throws {
+        let ground = try SandboxGround()
+        let made = try await ground.run("""
+            mkdir -p ../shared/deep/er ../shared/plain/sub && git init -q ../shared/one && git init -q ../shared/deep/er/two && git init -q --bare ../shared/deep/three.git \
+            && git init -q --bare ../shared/four && echo 'gitdir: x' > ../shared/plain/.git
+            """)
+        try #require(made.worked, "\(made.output)")
+        let shared = ground.home + "/shared", found = SandboxRules.repositories(in: [shared])
+        #expect(found.map(Set.init) == Set(["one/.git", "deep/er/two/.git", "deep/three.git", "four", "plain/.git"].map { shared + "/" + $0 }))
+        let profile = try ground.save(SandboxProfile(writable: [ground.work], added: [shared], addedRepositories: found))
+        #expect(try await !ground.run("echo >> ../shared/four/config", in: profile).worked)
+        for (number, path) in ["one", "deep", "deep/er", "deep/er/two", "deep/three.git", "four", "plain"].enumerated() {
+            let result = try await ground.run("mv ../shared/\(path) m\(number) || mv ../shared/\(path) ../shared/n\(number)", in: profile)
+            #expect(!result.worked, "\(path)")
+        }
+        // Other folders are for working in.
+        let worked = try await ground.run("""
+            cd ../shared && mkdir -p new/a && echo a > new/a/b && mv new newer && rm -r newer && mv plain/sub plain/other && rmdir plain/other \
+            && mkdir one/build && echo a > one/build/x && rm -r one/build
+            """, in: profile)
+        #expect(worked.worked, "\(worked.output)")
+    }
+
+    /// Then there can be one anywhere.
+    @Test func whatIsNotSearchedToTheEndStaysInPlace() async throws {
+        let ground = try SandboxGround()
+        let shared = ground.home + "/shared", closed = shared + "/closed"
+        for name in ["a", "b", "c"] { try ground.write("x", to: "shared/\(name)/file") }
+        #expect(SandboxRules.repositories(in: [shared], limit: 5) == nil)
+        try FileManager.default.createDirectory(atPath: closed, withIntermediateDirectories: true)
+        chmod(closed, 0)
+        #expect(SandboxRules.repositories(in: [shared]) == nil)
+        chmod(closed, 0o700)
+        #expect(SandboxRules.repositories(in: [shared]) == [])
+        let profile = try ground.save(SandboxProfile(writable: [ground.work], added: [shared]))
+        for attempt in ["mv ../shared/a m", "mv ../shared/a ../shared/z", "rm -r ../shared/a"] {
+            #expect(try await !ground.run(attempt, in: profile).worked, "\(attempt)")
+        }
+        #expect(try await ground.run("echo a > ../shared/b/new && mkdir ../shared/d && rm ../shared/b/file", in: profile).worked)
+    }
+
     /// It can be emptied and moved away, and the next start looks where it leads.
     @Test func theSharedTemporaryFolderCannotBecomeALink() async throws {
         let ground = try SandboxGround()
