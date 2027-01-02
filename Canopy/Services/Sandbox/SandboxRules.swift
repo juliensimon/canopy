@@ -1,10 +1,11 @@
 import Foundation
 
-/// What the person added to the sandbox: folders that agents may change, and
-/// files and folders that they may not even read.
-struct SandboxFolders: Equatable, Sendable {
+/// What the person added to the sandbox: folders that agents may change, files
+/// and folders that they may not even read, and whether they may push.
+struct SandboxAdditions: Equatable, Sendable {
     var writable: [String] = []
     var hidden: [String] = []
+    var allowsPush = false
 }
 
 /// The places on a Mac that every sandboxed session is told about.
@@ -65,7 +66,7 @@ extension SandboxRules {
     /// What an agent in a folder may touch.
     static func profile(
         agent: any AgentAdapter, folder: String, files: SandboxFiles, configDir: String,
-        added: SandboxFolders = SandboxFolders(), in environment: AgentEnvironment
+        added: SandboxAdditions = SandboxAdditions(), in environment: AgentEnvironment
     ) -> SandboxProfile {
         let own = agent.ownFiles(in: environment), git = git(of: folder), shared = temporary()
         let others = Agents.all.filter { $0.kind != agent.kind }.flatMap { $0.ownFiles(in: environment).credentials }
@@ -75,8 +76,16 @@ extension SandboxRules {
             temporary: shared.writable, temporaryExceptPrefixes: shared.exceptPrefixes,
             protected: own.protected + own.state.flatMap { programs(in: $0, namedIn: own.protected, except: own.data) } + [git.pointer].compactMap { $0 },
             hidden: secrets(home: environment.home) + [configDir] + others + added.hidden,
+            readable: added.allowsPush ? [files.gitHub] + publicSSH(home: environment.home) : [],
             gitFolder: git.folder, ownGitFolder: git.own,
-            reachableSockets: [folder, files.temporary])
+            reachableSockets: [folder, files.temporary], reachesSSHAgent: added.allowsPush)
+    }
+
+    /// What `ssh` needs besides the agent that has the keys.
+    private static func publicSSH(home: String) -> [String] {
+        let folder = home + "/.ssh"
+        let keys = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".pub") }
+        return (["config", "known_hosts"] + keys).map(folder.appendingPath)
     }
 
     /// Why agents cannot be allowed to change a folder, in words for the person.
@@ -152,14 +161,28 @@ extension SandboxRules {
 
     /// What goes in front of an agent's command. The shell fills in the tab's
     /// own terminal, which Canopy does not know before it starts.
-    /// - Parameter withToken: also hands on the pipe with Claude's token.
-    static func launcher(files: SandboxFiles, environment: [String: String], terminal: String = #""$(tty)""#, withToken: Bool = false) -> String {
+    /// - Parameters:
+    ///   - withToken: also hands on the pipe with Claude's token.
+    ///   - allowsPush: also the SSH agent, and GitHub's sign-in for `gh` and git.
+    static func launcher(
+        files: SandboxFiles, environment: [String: String], terminal: String = #""$(tty)""#, withToken: Bool = false, allowsPush: Bool = false
+    ) -> String {
         var set = environment.merging(["TMPDIR": files.temporary]) { $1 }
         if withToken { set["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = "7" }
+        if allowsPush {
+            set.merge([
+                "GH_CONFIG_DIR": files.gitHub, "GIT_CONFIG_COUNT": "2",
+                // The empty one ends the list of others, such as the Keychain's.
+                "GIT_CONFIG_KEY_0": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
+            ]) { $1 }
+        }
+        let ssh = allowsPush ? #"-D SSH="$(/bin/realpath "$SSH_AUTH_SOCK" 2>/dev/null || echo /dev/null)" "# : ""
+        let dropped = dropped.filter { !allowsPush || $0 != "SSH_AUTH_SOCK" }
         let pipe = withToken ? "7< \(SandboxBackend.shellSingleQuoted(files.token)) " : ""
         let variables = set.sorted { $0.key < $1.key }
             .map { "\($0.key)=\(SandboxBackend.shellSingleQuoted($0.value))" }
-        return (["/usr/bin/sandbox-exec \(pipe)-D TTY=\(terminal) -f", SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
+        return (["/usr/bin/sandbox-exec \(pipe)\(ssh)-D TTY=\(terminal) -f", SandboxBackend.shellSingleQuoted(files.profile), "/usr/bin/env"]
             + dropped.map { "-u \($0)" } + variables).joined(separator: " ")
     }
 

@@ -24,7 +24,7 @@ struct AddProjectSheet: View {
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
     @State private var otherAgentsSandbox: SandboxChoice
-    @State private var sandboxFolders: SandboxFolders
+    @State private var sandboxAdditions: SandboxAdditions
     @State private var sbxFlags: String
     @State private var containerImage = ""
     @State private var containerFlags = ""
@@ -40,7 +40,7 @@ struct AddProjectSheet: View {
         self._flags = State(initialValue: FlagEdits(own: [:], inherited: settings.agentFlags))
         self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
         self._otherAgentsSandbox = State(initialValue: seeds.otherAgentsSandbox)
-        self._sandboxFolders = State(initialValue: SandboxFolders())
+        self._sandboxAdditions = State(initialValue: SandboxAdditions())
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
     }
     @State private var sandboxStatus: SandboxChecker.Status?
@@ -261,7 +261,7 @@ struct AddProjectSheet: View {
                         Group {
                             OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
                             if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
-                                SandboxFoldersEditor(folders: $sandboxFolders, inherited: SandboxFolders(
+                                SandboxAdditionsEditor(folders: $sandboxAdditions, inherited: SandboxAdditions(
                                     writable: globalSettings.sandboxWritable, hidden: globalSettings.sandboxHidden))
                             }
                         }
@@ -349,8 +349,8 @@ struct AddProjectSheet: View {
         project.agentFlags = overridesGlobal ? flags.saved(for: effectiveAgent) : [:]
         project.sandboxChoice = overridesGlobal ? sandboxChoice : nil
         project.otherAgentsSandbox = overridesGlobal ? otherAgentsSandbox : nil
-        project.sandboxWritable = overridesGlobal ? sandboxFolders.writable : []
-        project.sandboxHidden = overridesGlobal ? sandboxFolders.hidden : []
+        project.sandboxWritable = overridesGlobal ? sandboxAdditions.writable : []
+        project.sandboxHidden = overridesGlobal ? sandboxAdditions.hidden : []
         project.colorIndex = selectedColorIndex
         appState.addProject(project)
         dismiss()

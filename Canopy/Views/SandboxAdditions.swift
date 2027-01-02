@@ -21,11 +21,11 @@ struct OtherAgentsSandboxPicker: View {
 }
 
 /// What the person adds to Canopy's sandbox.
-struct SandboxFoldersEditor: View {
+struct SandboxAdditionsEditor: View {
     @EnvironmentObject var appState: AppState
-    @Binding var folders: SandboxFolders
+    @Binding var folders: SandboxAdditions
     /// In a project, which adds to what is set for all of them.
-    var inherited = SandboxFolders()
+    var inherited = SandboxAdditions()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -109,11 +109,11 @@ private struct SandboxFolderList: View {
         panel.prompt = "Add"
         panel.message = message
         guard panel.runModal() == .OK else { return }
-        (paths, refusal) = SandboxFolders.adding(panel.urls.map(\.path), to: paths, problem: problem)
+        (paths, refusal) = SandboxAdditions.adding(panel.urls.map(\.path), to: paths, problem: problem)
     }
 }
 
-extension SandboxFolders {
+extension SandboxAdditions {
     /// Each as the place it leads to. Those with a problem stay out, and the
     /// first of those problems is told.
     static func adding(_ new: [String], to paths: [String], problem: (String) -> String?) -> ([String], String?) {

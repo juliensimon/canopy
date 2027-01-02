@@ -119,7 +119,9 @@ struct HelpView: View {
                             • Change its own files. A tool server added to ~/.claude.json also starts in a Claude without a sandbox. The same goes for the sign-in file of Pi and OpenCode, if it is a sign-in that has to be renewed.
                             """)
                     concept("What Doesn't Work (Canopy sandbox)", """
-                            • Pushing with an SSH key or gh, and setting up a submodule for the first time. Commits don't work if the session's folder is itself a submodule.
+                            • Pushing with an SSH key or gh, unless you allow it in the project's settings. An agent can then use your SSH agent and GitHub sign-in everywhere.
+                            • Signed commits. With an SSH key they work if pushing is allowed.
+                            • Setting up a submodule for the first time. Commits don't work if the session's folder is itself a submodule.
                             • Sandboxes inside the sandbox. Use swift build --disable-sandbox.
                             • ps, sudo, disk images, Shortcuts, and pasting images with Ctrl+V.
                             • Claude's background jobs, and a Claude that signs in with AWS keys.

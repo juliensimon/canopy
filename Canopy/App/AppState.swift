@@ -153,6 +153,7 @@ final class AppState: ObservableObject {
         usage = UsageService(cachePath: (resolvedConfigDir as NSString).appendingPathComponent("v2/usage-cache.json"))
         self.settings = CanopySettings()
         if let saved = load(settingsFile) { settings = saved }
+        removeGitHubSignIns()
         installKeyboardShortcutObservers()
     }
 
@@ -704,6 +705,7 @@ final class AppState: ObservableObject {
         for session in terminalSessions.values { session.stop() }
         for session in splitTerminalSessions.values { session.stop() }
         for id in secretPipes.keys { closePipe(of: id) }
+        removeGitHubSignIns()
     }
 
     // MARK: - Update Checking

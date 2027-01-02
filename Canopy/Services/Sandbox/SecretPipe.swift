@@ -1,6 +1,6 @@
 import Foundation
 
-/// Gives a secret to whoever opens a file, once each time, without the secret
+/// Gives a secret to whoever opens a file, one after the other, without the secret
 /// being in a file, in a command, or in a variable that every other program of
 /// this person can read.
 ///

@@ -12,6 +12,9 @@ struct SandboxFiles: Equatable, Sendable {
     /// Not a file: a pipe, and only while the tab is open.
     var token: String { folder.appendingPath("token") }
 
+    /// Settings for `gh` with its sign-in, only if the session may push.
+    var gitHub: String { folder.appendingPath("gh") }
+
     init(id: UUID, in root: String) {
         let name = id.uuidString.lowercased()
         folder = root.appendingPath(name)

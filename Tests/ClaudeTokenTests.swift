@@ -207,6 +207,8 @@ struct ClaudeTokenTests {
     @Test func aReaderThatLeavesAtOnceIsHarmless() async throws {
         try await withPipe { _, path in
             for _ in 0..<50 { close(open(path, O_RDONLY | O_NONBLOCK)) }
+            // Two readers at the same moment are not what it is for.
+            try await Task.sleep(for: .milliseconds(200))
             #expect(await read(path) == token)
         }
     }

@@ -24,7 +24,7 @@ struct EditProjectSheet: View {
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
     @State private var otherAgentsSandbox: SandboxChoice
-    @State private var sandboxFolders: SandboxFolders
+    @State private var sandboxAdditions: SandboxAdditions
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -43,7 +43,8 @@ struct EditProjectSheet: View {
             project.autoStartClaude != nil || !project.agentFlags.isEmpty
             || project.sandboxChoice != nil || project.sbxFlags != nil
             || project.containerImage != nil || project.containerFlags != nil
-            || project.otherAgentsSandbox != nil || !project.sandboxWritable.isEmpty || !project.sandboxHidden.isEmpty)
+            || project.otherAgentsSandbox != nil || !project.sandboxWritable.isEmpty || !project.sandboxHidden.isEmpty
+            || project.sandboxAllowsPush)
         // Seed from effective values so enabling the override changes
         // nothing until the user actually changes a field.
         let seeds = ClaudeOverrideDefaults(project: project, settings: settings)
@@ -52,7 +53,7 @@ struct EditProjectSheet: View {
         self._flags = State(initialValue: FlagEdits(own: project.agentFlags, inherited: settings.agentFlags))
         self._sandboxChoice = State(initialValue: seeds.sandboxChoice)
         self._otherAgentsSandbox = State(initialValue: seeds.otherAgentsSandbox)
-        self._sandboxFolders = State(initialValue: SandboxFolders(writable: project.sandboxWritable, hidden: project.sandboxHidden))
+        self._sandboxAdditions = State(initialValue: SandboxAdditions(writable: project.sandboxWritable, hidden: project.sandboxHidden, allowsPush: project.sandboxAllowsPush))
         self._sbxFlags = State(initialValue: seeds.sbxFlags)
         self._containerImage = State(initialValue: project.containerImage ?? "")
         self._containerFlags = State(initialValue: project.containerFlags ?? "")
@@ -242,8 +243,13 @@ struct EditProjectSheet: View {
                         Group {
                             OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
                             if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
-                                SandboxFoldersEditor(folders: $sandboxFolders, inherited: SandboxFolders(
+                                SandboxAdditionsEditor(folders: $sandboxAdditions, inherited: SandboxAdditions(
                                     writable: globalSettings.sandboxWritable, hidden: globalSettings.sandboxHidden))
+                                Toggle("Let agents push and open pull requests", isOn: $sandboxAdditions.allowsPush)
+                                Text("The agent can use your SSH agent and your GitHub sign-in, for every repository and server they open, not only this one.")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .font(.subheadline)
@@ -284,8 +290,9 @@ struct EditProjectSheet: View {
         updated.agentFlags = overridesGlobal ? flags.saved(for: effectiveAgent) : [:]
         updated.sandboxChoice = overridesGlobal ? sandboxChoice : nil
         updated.otherAgentsSandbox = overridesGlobal ? otherAgentsSandbox : nil
-        updated.sandboxWritable = overridesGlobal ? sandboxFolders.writable : []
-        updated.sandboxHidden = overridesGlobal ? sandboxFolders.hidden : []
+        updated.sandboxWritable = overridesGlobal ? sandboxAdditions.writable : []
+        updated.sandboxHidden = overridesGlobal ? sandboxAdditions.hidden : []
+        updated.sandboxAllowsPush = overridesGlobal && sandboxAdditions.allowsPush
         updated.sbxFlags = overridesGlobal ? sbxFlags : nil
         // Blank image/flags mean "inherit global", so store nil rather than
         // letting an empty string override a configured global value.

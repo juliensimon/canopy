@@ -21,7 +21,7 @@ struct SettingsView: View {
         nonmutating set { sandboxChoice = SandboxChoice(newValue) }
     }
     @State private var otherAgentsSandbox: SandboxChoice
-    @State private var sandboxFolders: SandboxFolders
+    @State private var sandboxAdditions: SandboxAdditions
     @State private var sbxFlags: String
     @State private var containerImage: String
     @State private var containerFlags: String
@@ -50,7 +50,7 @@ struct SettingsView: View {
         self._checkForUpdatesOnLaunch = State(initialValue: settings.checkForUpdatesOnLaunch)
         self._sandboxChoice = State(initialValue: settings.sandboxChoice)
         self._otherAgentsSandbox = State(initialValue: settings.otherAgentsSandbox)
-        self._sandboxFolders = State(initialValue: SandboxFolders(writable: settings.sandboxWritable, hidden: settings.sandboxHidden))
+        self._sandboxAdditions = State(initialValue: SandboxAdditions(writable: settings.sandboxWritable, hidden: settings.sandboxHidden))
         self._sbxFlags = State(initialValue: settings.sbxFlags)
         self._containerImage = State(initialValue: settings.containerImage)
         self._containerFlags = State(initialValue: settings.containerFlags)
@@ -210,7 +210,7 @@ struct SettingsView: View {
                             OtherAgentsSandboxPicker(choice: $otherAgentsSandbox, claudes: sandboxChoice)
                             if sandboxBackend == .canopy || otherAgentsSandbox.backend == .canopy {
                                 Divider()
-                                SandboxFoldersEditor(folders: $sandboxFolders)
+                                SandboxAdditionsEditor(folders: $sandboxAdditions)
                             }
                         }
                         .padding(4)
@@ -559,8 +559,8 @@ struct SettingsView: View {
         settings.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
         settings.sandboxChoice = sandboxChoice
         settings.otherAgentsSandbox = otherAgentsSandbox
-        settings.sandboxWritable = sandboxFolders.writable
-        settings.sandboxHidden = sandboxFolders.hidden
+        settings.sandboxWritable = sandboxAdditions.writable
+        settings.sandboxHidden = sandboxAdditions.hidden
         settings.sbxFlags = sbxFlags
         settings.containerImage = containerImage
         settings.containerFlags = containerFlags

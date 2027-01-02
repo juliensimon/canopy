@@ -13,29 +13,30 @@ extension AppState {
         guard let agent = Agents.adapter(for: session.agent) else { return SandboxProfile() }
         return SandboxRules.profile(
             agent: agent, folder: session.workingDirectory, files: sandboxFiles(of: session.id),
-            configDir: configDir, added: sandboxFolders(for: session), in: knownEnvironment)
+            configDir: configDir, added: sandboxAdditions(for: session), in: knownEnvironment)
     }
 
     /// What the person added to the sandbox. A folder that is not there, such as
     /// one on another disk, is left out: made later, it could be a link.
-    func sandboxFolders(for session: SessionInfo) -> SandboxFolders {
-        let saved = savedFolders(for: session)
-        return SandboxFolders(
+    func sandboxAdditions(for session: SessionInfo) -> SandboxAdditions {
+        let saved = savedAdditions(for: session)
+        return SandboxAdditions(
             writable: saved.writable.filter { SandboxRules.problem(withWritable: $0, configDir: configDir, in: knownEnvironment) == nil },
-            hidden: saved.hidden)
+            hidden: saved.hidden, allowsPush: saved.allowsPush)
     }
 
-    private func savedFolders(for session: SessionInfo) -> SandboxFolders {
+    private func savedAdditions(for session: SessionInfo) -> SandboxAdditions {
         let project = projects.first { $0.id == session.projectId }
-        return SandboxFolders(
+        return SandboxAdditions(
             writable: settings.sandboxWritable + (project?.sandboxWritable ?? []),
-            hidden: settings.sandboxHidden + (project?.sandboxHidden ?? []))
+            hidden: settings.sandboxHidden + (project?.sandboxHidden ?? []),
+            allowsPush: project?.sandboxAllowsPush ?? false)
     }
 
     /// They were fine when they were chosen. A link can have taken the place of
     /// one since, or the file was edited by hand.
     private func problemWithFolders(of session: SessionInfo, _ agent: any AgentAdapter) -> String? {
-        let saved = savedFolders(for: session)
+        let saved = savedAdditions(for: session)
         let needed = [session.workingDirectory] + agent.ownFiles(in: knownEnvironment).state
             + [knownEnvironment.executables[agent.kind]].compactMap { $0 }
         let problem = saved.writable.lazy.filter(FileManager.default.fileExists(atPath:))
@@ -92,6 +93,7 @@ extension AppState {
                 chmod(file.path, 0o600)
             }
             try sandboxFiles(of: session.id).write(sandboxProfile(for: session).text)
+            try await prepareGitHub(for: session)
             return nil
         } catch {
             return "Canopy could not set up the sandbox, so \(session.agent.displayName) was not started (\(error.localizedDescription))."
@@ -132,13 +134,63 @@ extension AppState {
     /// without an answer Claude starts, and says itself what is wrong.
     private func isClaudeSignedOut(_ session: SessionInfo) async -> Bool {
         guard case .run(_, let variables) = confine(session, ClaudeAdapter(), flags: "") else { return false }
-        let launcher = SandboxRules.launcher(files: sandboxFiles(of: session.id), environment: variables, terminal: "/dev/null")
+        let launcher = SandboxRules.launcher(files: sandboxFiles(of: session.id), environment: variables, terminal: "/dev/null",
+            allowsPush: sandboxAdditions(for: session).allowsPush)
         let claude = SandboxBackend.shellSingleQuoted(knownEnvironment.executables[.claude] ?? "claude")
         return await SandboxChecker.exitCode(
             of: "\(launcher) \(claude) auth status --json", in: session.workingDirectory, home: knownEnvironment.home) == 1
     }
 
     func closePipe(of id: UUID) { secretPipes.removeValue(forKey: id)?.close() }
+
+    // MARK: - Pushing
+
+    /// `gh` keeps its sign-in in the Keychain too. Not handed on in a variable,
+    /// as it could be: agents that may not push can read those of this one. Not
+    /// through a pipe either, because `gh` can run several times at once. Only
+    /// this session's agent and programs without a sandbox can read the file,
+    /// and those can ask `gh` itself.
+    private func prepareGitHub(for session: SessionInfo) async throws {
+        let files = FileManager.default, folder = sandboxFiles(of: session.id).gitHub
+        try? files.removeItem(atPath: folder)
+        guard sandboxAdditions(for: session).allowsPush else { return }
+        let token = await gitHubToken()
+        try files.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try (URL(fileURLWithPath: folder) as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
+        // Without its version `gh` would want to change the file.
+        try "version: \"1\"\n".write(toFile: folder + "/config.yml", atomically: true, encoding: .utf8)
+        guard let token else { return }
+        // That name fits every account.
+        let hosts = """
+            github.com:
+                users:
+                    x-access-token:
+                        oauth_token: \(token)
+                oauth_token: \(token)
+                user: x-access-token
+
+            """
+        guard files.createFile(atPath: folder + "/hosts.yml", contents: Data(hosts.utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    /// At the end, and at the start for what a crash has left.
+    func removeGitHubSignIns() {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: sandboxRoot)) ?? [] {
+            try? FileManager.default.removeItem(atPath: sandboxRoot + "/" + name + "/gh")
+        }
+    }
+
+    /// Nil when `gh` is not there or not signed in. It says so itself then.
+    private func gitHubToken() async -> String? {
+        let (begin, end) = ("canopy-github-begin", "canopy-github-end")
+        let answer = await AgentEnvironment.ask(
+            "printf '\\n%s\\n' '\(begin)'; gh auth token --hostname github.com 2>/dev/null; printf '\\n%s\\n' '\(end)'",
+            until: end, home: knownEnvironment.home, deadline: 10)
+        let lines = answer.components(separatedBy: "\n").drop { $0 != begin }.dropFirst().prefix { $0 != end }
+        return lines.first { $0.wholeMatch(of: #/[A-Za-z0-9_.-]{20,}/#) != nil }
+    }
 
     /// Saves the token and starts every tab that waits for it. Returns what is
     /// wrong with it.

@@ -99,7 +99,7 @@ extension AppState {
             if let assignedId { assignConversationId(assignedId, to: id) }
             let backend = sandboxBackend(for: session)
             terminal.runningSandbox = backend
-            terminal.runningFolders = backend == .canopy ? sandboxFolders(for: session) : nil
+            terminal.runningAdditions = backend == .canopy ? sandboxAdditions(for: session) : nil
             terminal.vm = vm(for: session)
             _ = terminal.start(frame: newTerminalFrame)
             // A daemon that stopped after the project was configured (e.g. a
@@ -187,7 +187,8 @@ extension AppState {
             case .run(let own, let environment):
                 flags = own
                 sandbox = SandboxRules.launcher(
-                    files: sandboxFiles(of: session.id), environment: environment, withToken: withToken) + " "
+                    files: sandboxFiles(of: session.id), environment: environment, withToken: withToken,
+                    allowsPush: sandboxAdditions(for: session).allowsPush) + " "
             }
         }
 

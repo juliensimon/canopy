@@ -58,6 +58,13 @@ struct AgentEnvironment: Sendable {
     static func load(
         shell: String = SandboxChecker.loginShell(), home: String = NSHomeDirectory(), deadline: TimeInterval = 5
     ) async -> AgentEnvironment {
+        parse(await ask(question, until: end, shell: shell, home: home, deadline: deadline), home: home)
+    }
+
+    /// What a login shell prints up to a last line, or all it did in the time.
+    static func ask(
+        _ question: String, until end: String, shell: String = SandboxChecker.loginShell(), home: String, deadline: TimeInterval
+    ) async -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = ["-ilc", question]
@@ -77,10 +84,9 @@ struct AgentEnvironment: Sendable {
             DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { answer.finish() }
         }
         handle.readabilityHandler = nil
-        let found = parse(text, home: home)
         // Interactive shells ignore SIGTERM.
-        if !found.isComplete, process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        return found
+        if !text.contains("\n\(end)\n"), process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        return text
     }
 
     static func parse(_ text: String, home: String) -> AgentEnvironment {

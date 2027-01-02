@@ -54,6 +54,9 @@ struct Project: Identifiable, Codable {
     var sandboxWritable: [String] = []
     var sandboxHidden: [String] = []
 
+    /// Opens the SSH agent and GitHub's sign-in to agents in Canopy's sandbox.
+    var sandboxAllowsPush = false
+
     /// Override global sbx flags for this project. nil = use global.
     var sbxFlags: String?
 
@@ -99,7 +102,7 @@ struct Project: Identifiable, Codable {
         case id, name, repositoryPath, filesToCopy, symlinkPaths, setupCommands, worktreeBaseDir
         case autoStartClaude, agent, agentFlags
         case sandboxChoice = "sandboxBackend"
-        case otherAgentsSandbox, sandboxWritable, sandboxHidden
+        case otherAgentsSandbox, sandboxWritable, sandboxHidden, sandboxAllowsPush
         case sbxFlags, containerImage, containerFlags, colorIndex
     }
 
@@ -134,6 +137,7 @@ struct Project: Identifiable, Codable {
         otherAgentsSandbox = try container.decodeIfPresent(SandboxChoice.self, forKey: .otherAgentsSandbox)
         sandboxWritable = try container.decodeIfPresent([String].self, forKey: .sandboxWritable) ?? []
         sandboxHidden = try container.decodeIfPresent([String].self, forKey: .sandboxHidden) ?? []
+        sandboxAllowsPush = try container.decodeIfPresent(Bool.self, forKey: .sandboxAllowsPush) ?? false
         sbxFlags = try container.decodeIfPresent(String.self, forKey: .sbxFlags)
         containerImage = try container.decodeIfPresent(String.self, forKey: .containerImage)
         containerFlags = try container.decodeIfPresent(String.self, forKey: .containerFlags)

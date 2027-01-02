@@ -252,7 +252,7 @@ struct SandboxChoiceTests {
             let home = ground.home
             try fm.createDirectory(atPath: home + "/src", withIntermediateDirectories: true)
             try fm.createSymbolicLink(atPath: home + "/link", withDestinationPath: home + "/src")
-            let (paths, refusal) = SandboxFolders.adding([home + "/link", home, home + "/src", home + "/.ssh"], to: ["/old"]) {
+            let (paths, refusal) = SandboxAdditions.adding([home + "/link", home, home + "/src", home + "/.ssh"], to: ["/old"]) {
                 SandboxRules.problem(withWritable: $0, configDir: state.configDir, in: state.knownEnvironment)
             }
             #expect(paths == ["/old", home + "/src"])
