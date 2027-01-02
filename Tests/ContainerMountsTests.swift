@@ -198,7 +198,8 @@ struct ContainerMountsTests {
         try await withState { state, ground in
             try await ground.makeRepository()
             #expect(try await ground.run("cd ../repo && git worktree add -q --detach 'a:b'").worked)
-            #expect(try #require(state.prepareContainer(for: tab(state, ground))).contains("repo/a:b"))
+            let refusal = try #require(state.prepareContainer(for: tab(state, ground)))
+            #expect(refusal.contains("repo/a:b"))
         }
     }
 

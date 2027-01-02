@@ -200,7 +200,8 @@ struct SandboxChoiceTests {
 
             func run(_ session: SessionInfo) async throws -> Set<String> {
                 #expect(await state.prepareSandbox(for: session) == nil)
-                let result = try await ground.run("cd \"$F\" && " + #require(command(state.launchPlan(for: session))), variables: [
+                let start = try #require(command(state.launchPlan(for: session)))
+                let result = try await ground.run("cd \"$F\" && " + start, variables: [
                     "F": ground.work, "PATH": ground.home + "/bin:/usr/bin:/bin",
                 ])
                 return Set(result.output.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("changed-") || $0.hasPrefix("read-") })

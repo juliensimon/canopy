@@ -92,7 +92,8 @@ struct SandboxPushTests {
         #expect(await state.prepareSandbox(for: session) == nil)
         var variables = ["PATH": ground.home + "/bin:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"]
         variables["SSH_AUTH_SOCK"] = socket
-        return try await ground.run(#require(command(state.launchPlan(for: session))), variables: variables).output
+        let start = try #require(command(state.launchPlan(for: session)))
+        return try await ground.run(start, variables: variables).output
     }
 
     // MARK: -

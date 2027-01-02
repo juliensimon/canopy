@@ -77,7 +77,8 @@ struct SandboxLaunchTests {
             chmod(ground.home + "/bin/codex", 0o755)
             let session = session(.codex, in: folder, flags: "")
             #expect(await state.prepareSandbox(for: session) == nil)
-            let result = try await ground.run("cd \"$F\" && " + #require(command(state.launchPlan(for: session))), variables: [
+            let start = try #require(command(state.launchPlan(for: session)))
+            let result = try await ground.run("cd \"$F\" && " + start, variables: [
                 "F": folder, "PATH": ground.home + "/bin:/usr/bin:/bin", "GH_TOKEN": "planted-1", "SSH_AUTH_SOCK": "/planted-2",
                 "AWS_SECRET_ACCESS_KEY": "planted-3", "OPENAI_API_KEY": "its-own",
             ])
@@ -493,7 +494,8 @@ struct SandboxLaunchTests {
                 #"[{"id": "\#(UUID().uuidString)", "name": "a", "workingDirectory": "\#(folder)", "createdAt": 1, "sandboxBackend": "canopy"}]"#,
                 to: ".config/canopy/sessions.json")
             state.loadSessions()
-            #expect(command(state.launchPlan(for: try #require(state.sessions.first))) != nil)
+            let first = try #require(state.sessions.first)
+            #expect(command(state.launchPlan(for: first)) != nil)
             try fm.removeItem(atPath: folder)
             try fm.createSymbolicLink(atPath: folder, withDestinationPath: real)
             let next = AppState(configDir: ground.home + "/.config/canopy")
