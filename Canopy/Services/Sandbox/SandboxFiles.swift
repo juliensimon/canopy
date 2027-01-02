@@ -12,6 +12,9 @@ struct SandboxFiles: Equatable, Sendable {
     /// Not a file: a pipe, and only while the tab is open.
     var token: String { folder.appendingPath("token") }
 
+    /// Starts an Apple container with its mounts, which are too many to type.
+    var container: String { folder.appendingPath("container.sh") }
+
     /// Settings for `gh` with its sign-in, only if the session may push.
     var gitHub: String { folder.appendingPath("gh") }
 

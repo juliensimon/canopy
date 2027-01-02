@@ -96,10 +96,12 @@ Canopy validates the required tools before enabling a backend and shows a specif
 
 Claude Code's own sandbox, built on macOS Seatbelt. **Nothing to install** — no image, no daemon, no Docker. Session resume works, because Claude runs as an ordinary host process and its transcripts land in the usual place.
 
-The command becomes `claude --settings '{"sandbox":{"enabled":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}' [claude-flags]`.
+The command becomes `claude [claude-flags] --settings '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"denyRead":["~/.config/canopy"]}},"permissions":{"deny":["Read(~/.config/canopy/**)"]}}'`.
 
 - `allowUnsandboxedCommands: false` is set explicitly because the CLI **defaults it to true**. Without it, a command the sandbox denies is simply retried outside the sandbox — and Canopy's default `--permission-mode auto` approves that retry automatically, which would make the sandbox advisory
 - `--settings` *merges* with your own settings, so your `allowedDomains`, `excludedCommands` and filesystem allowlist still apply. Widen the allowlist in-session with `/sandbox`
+- `failIfUnavailable: true` makes Claude stop when it can't set up its sandbox. Without it, Claude shows a warning and goes on without one
+- Only the last `--settings` counts, so a session whose Claude flags have one too doesn't start. Put those settings in `.claude/settings.local.json` in the folder
 - Nothing is written to disk; the settings are passed inline
 
 **Why "Bash only".** Claude Code wraps each shell command it runs in `sandbox-exec` — roughly `/usr/bin/sandbox-exec -p <profile> <shell> -c <command>` — so the Seatbelt profile applies to that child process and nothing else. Read, Edit and Write are ordinary in-process file operations in Claude itself, which nothing wraps; they are governed by the permission system instead. This is a design choice, not a Seatbelt limitation: Seatbelt can confine an entire process, but doing so would also confine Claude's own work (writing transcripts to `~/.claude`, reading config, reaching the API), which would need a profile permissive enough to weaken it for everything.
@@ -122,6 +124,7 @@ Each folder gets one sandbox, called `canopy-<folder>-<code>`. Closing the tab o
 - **There are no permission prompts.** `sbx` starts Claude with `--dangerously-skip-permissions`, whatever your Claude flags say
 - **Canopy does not resume the conversation.** It stays inside the microVM, so a relaunched session starts empty. Type `/resume` to pick it up. This is the only backend without automatic resume, which is why the picker labels it legacy
 - Worktree sessions pass the project's main repository as an extra sbx workspace. Without it the worktree's `.git` file points at a path that doesn't exist inside the sandbox and **every** git command fails
+- **It can change the repository's git settings and hooks.** Git runs those on your Mac the next time you use it there. An Apple container can't
 
 #### Apple container
 
@@ -136,23 +139,30 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 ENV PATH="/root/.local/bin:$PATH" LANG=C.UTF-8 LC_ALL=C.UTF-8 DISABLE_AUTOUPDATER=1
 ```
 
-Claude Code is installed with the native installer (not npm) on purpose: your host `~/.claude.json` is mounted into the container and declares a native install, so `/doctor` inside the sandbox expects a binary at `/root/.local/bin/claude`. You can also point the image field at any custom image that has claude, node, and git installed.
+Claude Code is installed with the native installer (not npm) on purpose: the container starts with a copy of your `~/.claude.json`, which declares a native install, so `/doctor` inside the sandbox expects a binary at `/root/.local/bin/claude`. You can also point the image field at any custom image that has claude, node, and git installed.
 
 To pull a newer Claude Code into the image later, click **Update** (next to Build Image). Claude Code is baked into an image layer with its auto-updater disabled, so the version is frozen until you rebuild — and **Update** rebuilds with `--no-cache` so the install layer actually re-fetches the latest version (a plain **Build Image** reuses the cached layer and reinstalls the same version). When the image is more than 30 days old, Settings shows a reminder next to the image status ("Image built N days ago — Update to pull the latest Claude Code").
 
-What Canopy mounts into the VM (all at their host paths, so everything lines up):
+What the VM gets from your Mac:
 
-- **Your worktree** (`$PWD`) -- file edits land directly in the worktree
-- **The project's main repository** (worktree sessions only) -- a worktree's `.git` file points at the main repo, so git inside the sandbox would be broken without it
-- **`~/.claude/` and `~/.claude.json`** -- Claude state lives on the host, which is why **session resume, Show Transcript, and `--resume` all work** (unlike sbx)
-- **`~/.gitconfig`** -- so commits inside the sandbox have your git identity
+| | It can |
+|---|---|
+| Your worktree, and the project's main repository (worktree sessions only, because a worktree's commits go there) | read and change, at the same paths as on your Mac |
+| In `~/.claude`: conversations, their plans, tasks and file history | read and change, which is why **session resume, Show Transcript, and `--resume` all work** (unlike sbx) |
+| In `~/.claude`: settings, `CLAUDE.md`, hooks, plugins, commands, agents, skills, and programs that the settings name | read |
+| `~/.gitconfig`, so that commits have your name | read |
+| The repository's git settings and hooks, and the files that say where a worktree belongs | read |
+
+Everything else that Claude writes in `~/.claude` or `~/.claude.json` in the VM goes to a folder of Canopy's that all containers share, `~/.config/canopy/v2/container`. Your own `~/.claude.json` is copied there once.
 
 Things to know:
 
-- **One-time login**: macOS stores Claude OAuth credentials in the Keychain, which the Linux VM can't read. Run `/login` inside the first sandboxed session; the credentials land in the mounted `~/.claude` and persist for all later sessions
+- **One-time login**: macOS stores Claude OAuth credentials in the Keychain, which the Linux VM can't read. Run `/login` inside the first sandboxed session; Canopy keeps the credentials for all later sessions, in `~/.config/canopy/v2/container` and not in your own `~/.claude`. If you signed in there with an earlier version, that sign-in is taken over
 - **Resources**: the VM defaults to 1 GB RAM / 4 CPUs, which is tight for real builds. Put `--memory 8g --cpus 8` in the "Container flags" setting
-- **MCP servers**: because your host config is mounted, MCP servers launched via `npx` work (the image includes node), but servers pointing at macOS binaries or apps won't resolve inside the Linux VM
-- **Home-directory sessions are blocked**: a sandboxed session can't run in `~` (or above it) -- that mount would overlap the `~/.claude` mounts, which the runtime can't handle. Use a project directory, or turn the sandbox off for that session
+- **MCP servers**: because the VM starts with a copy of your config, MCP servers launched via `npx` work (the image includes node), but servers pointing at macOS binaries or apps won't resolve inside the Linux VM
+- **Home-directory sessions are blocked**: a sandboxed session can't run in `~` (or above it) -- that would hand over everything the sandbox is there to keep back. Use a project directory, or turn the sandbox off for that session
+- **Git in a worktree session**: commits, branches, merges, rebases and stashes work. Deleting a branch, `git gc` and `git config` don't, because the rest of the repository's `.git` folder is read-only
+- **Links in `.git`**: if the repository's `config` or `hooks` is a link, the session doesn't start. The VM could point it somewhere else
 - **Terminal rendering**: Canopy passes `TERM`, `COLORTERM`, and a UTF-8 locale into the VM and waits for the VM's terminal to pick up the real window size before starting claude -- without this, output renders garbled
 
 #### What sandboxing does — and doesn't — protect against
@@ -166,8 +176,9 @@ Sandboxing limits what an autonomous agent can reach if it misbehaves (a bad com
 **Deliberately not protected — know what you're trusting:**
 
 - **The worktree itself** is writable by design. Code the agent writes there runs with full host privileges the moment *you* build or execute it. Sandboxing buys you a review checkpoint, not a guarantee about the code's contents.
-- **The project's main repository** is mounted writable in worktree sessions (git requires it: a worktree's commits write into the main repo's `.git`). The agent can therefore touch other branches and `.git` contents — including `.git/hooks`, which execute on the host when you run git there. Review hooks if a sandboxed session did something you didn't expect.
-- **Claude's own state** (`~/.claude`, `~/.claude.json`) is writable — that's what makes login persistence and session resume work. An agent could in principle alter its own configuration; if a sandboxed session behaved oddly, `~/.claude/settings.json` and `~/.claude.json` are worth a glance.
+- **The project's main repository** is mounted writable in worktree sessions (git requires it: a worktree's commits write into the main repo's `.git`). The agent can therefore touch its other files and branches. In a Docker Sandbox it can also change `.git/config` and `.git/hooks`, which execute on the host when you run git there.
+- **A repository's main folder is less protected than a worktree.** Git needs to write in `.git` itself there. An Apple container can't change the git settings and hooks that are there, but it can add files next to them that change how git works. The same goes for submodules, and for repositories that the agent makes inside the folder. For work you don't trust, use a worktree session.
+- **Claude's conversations** of all projects are readable and writable in an Apple container — that's what makes session resume work. That includes the notes Claude keeps for itself about each project.
 - **Outbound network is unrestricted** (Claude needs its API). Anything the agent can read — your repo's code and any secrets in it or in copied `.env` files — it can also transmit. Sandboxing is not an exfiltration barrier.
 - **Claude sandbox (Bash only) protects far less than the above.** It confines Bash and nothing else, confines writes to an allowlist but filters reads only through a deny-list (so credentials are readable), and shares the kernel and your user session. Treat it as a guardrail against an over-eager command, not as an isolation boundary.
 - **Worktree sessions can read the main repository** on every backend. Canopy passes `--add-dir <main repo>` so Claude's own tool boundary matches what is mounted; Docker Sandbox doesn't need it, because Claude runs without permission checks there. Session Info shows the exact flags a session launched with.

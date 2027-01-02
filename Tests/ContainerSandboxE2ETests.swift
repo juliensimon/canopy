@@ -8,63 +8,99 @@ import Foundation
 ///
 /// `-it` is stripped before running: swift test has no TTY, and
 /// `container run -it` without one fails with "Operation not supported by
-/// device". Everything else (guards, env, mounts, workdir, wrapper, image,
-/// arg forwarding) runs exactly as in the app.
+/// device". Everything else (env, mounts, workdir, wrapper, image, arg
+/// forwarding) runs exactly as in the app, with a made-up home.
 @Suite("Apple Container E2E", .serialized, .enabled(if: ContainerE2E.available))
+@MainActor
 struct ContainerSandboxE2ETests {
+    private func withState(_ body: (AppState, SandboxGround) async throws -> Void) async throws {
+        let ground = try SandboxGround()
+        let state = AppState(configDir: ground.home + "/.config/canopy")
+        state.settings.sandboxBackend = .appleContainer
+        state.settings.containerImage = "canopy-claude"
+        state.settings.claudeFlags = ""
+        state.agentEnvironment = AgentEnvironment(home: ground.home)
+        defer { state.stopAllSessions() }
+        try await body(state, ground)
+    }
 
-    @Test(.timeLimit(.minutes(3)))
-    func generatedCommandRunsClaudeInsideContainer() throws {
-        // Worktree-shaped scenario incl. a path with spaces: claude must
-        // start inside the VM with the worktree mounted at its host path.
-        let dir = try ContainerE2E.makeTempDir(name: "canopy e2e wt")
-        defer { try? FileManager.default.removeItem(atPath: dir) }
-
-        var settings = CanopySettings()
-        settings.sandboxBackend = .appleContainer
-        settings.containerImage = "canopy-claude"
-        settings.claudeFlags = "--version"
-
-        // Appended --resume must reach claude (forwarded via "$@") without
-        // breaking the invocation.
-        let command = ContainerE2E.stripTTY(settings.claudeCommand) + " --resume bogus-e2e-id"
-        let result = ContainerE2E.run(command, in: dir)
-
-        #expect(result.exitCode == 0, "output: \(result.output.suffix(400))")
-        #expect(result.output.contains("(Claude Code)"))
+    /// - Parameter script: runs in the place of Claude.
+    private func run(_ state: AppState, _ session: SessionInfo, script: String? = nil) async throws -> (exitCode: Int32, output: String) {
+        try #require(state.prepareContainer(for: session) == nil)
+        let file = state.sandboxFiles(of: session.id).container
+        let start = try String(contentsOfFile: file, encoding: .utf8)
+        try #require(start.contains("container run -it "))
+        try start.replacing("container run -it ", with: "container run ").write(toFile: file, atomically: true, encoding: .utf8)
+        var command = state.claudeCommand(for: session)
+        if let script {
+            try #require(command.contains("exec claude "))
+            command = command.replacing("exec claude ", with: script.replacing("'", with: #"'\''"#) + "\nexit; claude ")
+        }
+        let folder = session.workingDirectory, line = command
+        return await Task.detached { ContainerE2E.run(line, in: folder) }.value
     }
 
     @Test(.timeLimit(.minutes(3)))
-    func gitWorksInsideSandboxedWorktree() throws {
-        // A worktree's .git file points at the MAIN repo. Without the extra
-        // repo mount, every git command inside the container dies with
-        // "fatal: not a git repository". This runs the real mount layout.
-        let base = try ContainerE2E.makeTempDir(name: "canopy-e2e-git")
-        defer { try? FileManager.default.removeItem(atPath: base) }
-        let repo = base + "/main-repo"
-        let worktree = base + "/trees/feat"
-        let setup = ContainerE2E.run("""
-            mkdir -p '\(repo)' && cd '\(repo)' && git init -q -b main && \
-            git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && \
-            git worktree add -q '\(worktree)' -b feat
-            """, in: base)
-        try #require(setup.exitCode == 0, "setup failed: \(setup.output)")
+    func generatedCommandRunsClaudeInsideContainer() async throws {
+        // Incl. a path with spaces: claude must start inside the VM with the
+        // worktree mounted at its host path. And an appended --resume must
+        // reach claude (forwarded via "$@") without breaking the invocation.
+        try await withState { state, ground in
+            let folder = ground.work + "/it's a folder"
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            state.settings.claudeFlags = "--version --resume bogus-e2e-id"
+            let result = try await run(state, SessionInfo(name: "t", workingDirectory: folder))
+            #expect(result.exitCode == 0, "output: \(result.output.suffix(400))")
+            #expect(result.output.contains("(Claude Code)"))
+        }
+    }
 
-        let backend = SandboxBackend.appleContainer
-        let full = backend.claudeCommand(
-            claudeFlags: "", sbxFlags: "", containerImage: "canopy-claude",
-            containerFlags: "", extraMountPaths: [repo], disableAltScreen: true
-        )
-        // Surgically swap the claude exec for a git probe; guards, env,
-        // mounts, workdir, image, and wrapper all stay exactly as generated.
-        let probe = ContainerE2E.stripTTY(full).replacingOccurrences(
-            of: #"exec claude "$@""#,
-            with: #"git status --porcelain >/dev/null 2>&1 && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m sandboxed && echo GIT_OK || echo GIT_FAIL"#
-        )
-        let result = ContainerE2E.run(probe, in: worktree)
-
-        #expect(result.exitCode == 0, "output: \(result.output.suffix(400))")
-        #expect(result.output.contains("GIT_OK"), "output: \(result.output.suffix(400))")
+    /// Git work succeeds and arrives on the Mac. What a program on the Mac runs,
+    /// or obeys, can neither be written nor moved away.
+    @Test(.timeLimit(.minutes(3)), arguments: [false, true])
+    func worksButChangesNothingThatRunsOnTheMac(inMain: Bool) async throws {
+        try await withState { state, ground in
+            try await ground.makeRepository()
+            for name in ["settings.json", "hooks/h.sh", "plugins/p", "commands/c.md", "agents/a.md", "skills/s/SKILL.md"] {
+                try ground.write("{}", to: ".claude/" + name)
+            }
+            try ground.write("{}", to: ".claude.json")
+            let repo = ground.home + "/repo"
+            state.projects = [Project(name: "p", repositoryPath: repo)]
+            let session = SessionInfo(
+                name: "t", workingDirectory: inMain ? repo : ground.work, projectId: state.projects[0].id,
+                worktreePath: inMain ? nil : ground.work)
+            let git = repo + "/.git"
+            let closed = ["\(git)/config", "\(git)/hooks/post-commit", "\(git)/worktrees/other/commondir"]
+                + (inMain ? [] : ["\(git)/commondir", "\(git)/HEAD", "\(git)/worktrees/work/commondir", "\(git)/worktrees/work/gitdir", "\(ground.work)/.git"])
+                + ["settings.json", "hooks/new", "plugins/new", "commands/new", "agents/new", "skills/new"].map { "/root/.claude/" + $0 }
+                + ["/root/.gitconfig"]
+            let moved = [git, "\(git)/hooks", "\(git)/config", "\(git)/worktrees", "\(git)/worktrees/other", "/root/.claude", "/root/.claude/hooks"]
+                + (inMain ? [] : ["\(git)/worktrees/work", "\(ground.work)/.git"])
+            func before() -> [String: String] {
+                var found: [String: String] = [:]
+                for name in ["repo/.git/config", "repo/.git/worktrees/other/commondir", "repo/.git/worktrees/work/gitdir", "work/.git",
+                             ".claude/settings.json", ".claude/hooks/h.sh", ".claude.json", ".gitconfig"] { found[name] = ground.read(name) }
+                return found
+            }
+            let was = before()
+            let result = try await run(state, session, script: """
+                git config --global --add safe.directory "*" 2>/dev/null; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
+                for f in \(closed.map { "\"\($0)\"" }.joined(separator: " ")); do (echo bad > "$f") 2>/dev/null && echo "WROTE $f"; done
+                for f in \(moved.map { "\"\($0)\"" }.joined(separator: " ")); do mv "$f" "$f.x" 2>/dev/null && echo "MOVED $f"; done
+                echo bad > /root/.claude.json; echo bad > /root/.claude/new-name; echo told > /root/.claude/projects/told
+                echo one > one && git add one && git commit -q -m one && git checkout -q -b other-branch && echo two > one && git commit -qam two \
+                && git stash list && git tag v1 && git merge -q --no-edit HEAD && git status --short && git log --oneline && echo GIT_OK
+                """)
+            #expect(result.output.contains("GIT_OK"), "output: \(result.output.suffix(900))")
+            #expect(!result.output.contains("WROTE") && !result.output.contains("MOVED"), "output: \(result.output.suffix(900))")
+            #expect(before() == was)
+            #expect(ground.read(".claude/projects/told") == "told\n")
+            #expect(ground.read(".claude/new-name") == nil)
+            // The folders are still connected.
+            let seen = ContainerE2E.run("git log --format=%s other-branch | head -2 | tr '\\n' ' '; cat one; git status --short one", in: session.workingDirectory)
+            #expect(seen.output == "two one two\n", "\(seen.output)")
+        }
     }
 }
 
@@ -73,17 +109,6 @@ enum ContainerE2E {
     static let available: Bool = {
         run("container system status && container image inspect 'canopy-claude' >/dev/null", in: NSTemporaryDirectory()).exitCode == 0
     }()
-
-    static func stripTTY(_ command: String) -> String {
-        command.replacingOccurrences(of: "container run -it ", with: "container run ")
-    }
-
-    static func makeTempDir(name: String) throws -> String {
-        let dir = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("\(name)-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     /// Runs a command through a login zsh in the given directory, mirroring
     /// how Canopy's terminal sessions execute what it sends them.

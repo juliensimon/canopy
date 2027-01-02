@@ -13,7 +13,13 @@ struct OpenCodeAdapter: AgentAdapter {
 
     func isValidId(_ id: String) -> Bool { id.wholeMatch(of: #/ses_[0-9A-Za-z]{10,64}/#) != nil }
 
-    func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool? { nil }
+    /// Its database has the conversations of all folders.
+    func conversationExists(_ id: String, folder: String, in environment: AgentEnvironment) -> Bool? {
+        let path = Self.database(in: environment)
+        guard FileManager.default.fileExists(atPath: path),
+              let rows = try? SQLiteFile(path).rows("SELECT directory FROM session_v2 WHERE id = ?", [id]) else { return nil }
+        return rows.contains { $0[0].map(SandboxBackend.realResolvedPath) == SandboxBackend.realResolvedPath(folder) }
+    }
 
     /// `--standalone`: without it every tab shares one background server, which
     /// runs in the folder and sandbox of whichever tab started it.

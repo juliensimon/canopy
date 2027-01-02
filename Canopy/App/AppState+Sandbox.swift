@@ -101,6 +101,24 @@ extension AppState {
         }
     }
 
+    /// Everything an Apple container needs before it starts.
+    /// - Returns: why it can't start, in words for the user.
+    func prepareContainer(for session: SessionInfo) -> String? {
+        let files = sandboxFiles(of: session.id)
+        do {
+            let mounts = try ContainerMounts(
+                folder: session.workingDirectory, repositories: extraMountPaths(for: session), environment: knownEnvironment,
+                own: configDir.appendingPath("v2/container"), copies: files.folder).mounts
+            let run = SandboxBackend.containerRun(
+                disableAltScreen: settings.disableAltScreen, vmName: vm(for: session)?.name,
+                folder: SandboxBackend.realResolvedPath(session.workingDirectory), mounts: mounts)
+            try "exec \(run) \"$@\"\n".write(toFile: files.container, atomically: true, encoding: .utf8)
+            return nil
+        } catch {
+            return "Canopy could not set up the container, so Claude was not started. \(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Claude's sign-in
 
     /// Claude keeps its sign-in in the Keychain, which the sandbox closes.

@@ -59,7 +59,7 @@ struct SessionSandboxTests {
         )
 
         let command = state.claudeCommand(for: session)
-        #expect(command.contains("container run"))
+        #expect(command.hasPrefix("/bin/sh '\(state.sandboxFiles(of: session.id).container)' "))
         #expect(command.contains(" 'global-image' sh -c"))
         #expect(command.contains(#"exec claude --model haiku "$@""#))
     }
@@ -89,7 +89,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(state.claudeCommand(for: session).contains("--volume '/Users/x/dev/repo:/Users/x/dev/repo'"))
+        #expect(state.extraMountPaths(for: session) == ["/Users/x/dev/repo"])
     }
 
     @Test func nonWorktreeSessionGetsNoRepoMount() {
@@ -104,7 +104,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
+        #expect(state.extraMountPaths(for: session).isEmpty)
     }
 
     @Test func worktreeSessionAtRepoPathDoesNotDoubleMount() {
@@ -121,7 +121,7 @@ struct SessionSandboxTests {
             sandboxBackend: .appleContainer
         )
 
-        #expect(!state.claudeCommand(for: session).contains("/Users/x/dev/repo:"))
+        #expect(state.extraMountPaths(for: session).isEmpty)
     }
 
     // MARK: - Per-session Claude flags

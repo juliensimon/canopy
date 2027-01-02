@@ -44,6 +44,7 @@
 		2AFC44ACD0655FE240015D38 /* TranscriptSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AEF32F025B580FFE656B31C /* TranscriptSheet.swift */; };
 		2C1B79B946E6AD50EB0EC424 /* ProjectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB01F64B012648D641FF741D /* ProjectTests.swift */; };
 		2C645C1A5FA86061FE955BDB /* MergeWorktreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E928FA92524418DF6045AD6C /* MergeWorktreeTests.swift */; };
+		2E4F62FD269CAE2D527EA086 /* ContainerMountsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CA261364F6483D3E1D07990 /* ContainerMountsTests.swift */; };
 		30667E25B8797C4EDD58B5C5 /* Canopy.icns in Resources */ = {isa = PBXBuildFile; fileRef = 2CD910CDF81D1FB6B5AE3840 /* Canopy.icns */; };
 		3287A0BA688B01269A760E7C /* TerminalContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E01E5089AC7E41230C847D /* TerminalContentView.swift */; };
 		33579B2FDDCE27FD4F4DFC73 /* AgentKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DF6507A243BE1D882DAB98 /* AgentKind.swift */; };
@@ -138,6 +139,7 @@
 		CE8FD801AAAECA1D90938450 /* AppState+Conversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 361E1979A0333B4BB69D3777 /* AppState+Conversations.swift */; };
 		CEF733D3EB0A67115C18B758 /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2104528AB64BB407CE23FBDE /* SettingsTests.swift */; };
 		D0FC25C2C20B1E45C81F7946 /* SettingsIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 334F06A81ABA6B06194B661A /* SettingsIsolationTests.swift */; };
+		D2385560E68E25C61615F1D0 /* ContainerMounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15DFD42E01F410B315CF2211 /* ContainerMounts.swift */; };
 		D25D5684810B60D6B03D8100 /* GitServiceStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8815ACE4151F62175FCCC17 /* GitServiceStatusTests.swift */; };
 		D322B78B5B1E5ECAB820799C /* ClaudeTokenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 938EC1D06345C13E47F36285 /* ClaudeTokenView.swift */; };
 		D4B3A1927CC6F2B3C0249BB5 /* canopy-logo.svg in Resources */ = {isa = PBXBuildFile; fileRef = 211150E144900E5C953921DB /* canopy-logo.svg */; };
@@ -190,6 +192,7 @@
 		102CFC3A1D54777A5D52C5A6 /* AppState+Launch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppState+Launch.swift"; sourceTree = "<group>"; };
 		14343AF7B8BACF61C023707A /* StateFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateFileTests.swift; sourceTree = "<group>"; };
 		153C9E9BB2DB42CE05445540 /* KeychainItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainItem.swift; sourceTree = "<group>"; };
+		15DFD42E01F410B315CF2211 /* ContainerMounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerMounts.swift; sourceTree = "<group>"; };
 		16DF06DA3F5EC110B202E67A /* ProjectColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectColor.swift; sourceTree = "<group>"; };
 		1B64F1A3B9D1A7D162DFE72B /* ClaudeTranscriptLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptLoader.swift; sourceTree = "<group>"; };
 		1BB08BFB996FCF7B7A4B2C34 /* AgentStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatus.swift; sourceTree = "<group>"; };
@@ -207,6 +210,7 @@
 		28BAFCF4FE2BD4BF7A206576 /* MonkeyFindingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonkeyFindingsTests.swift; sourceTree = "<group>"; };
 		2A50AE6A4115D9E40781BA5E /* BundleScriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundleScriptTests.swift; sourceTree = "<group>"; };
 		2AEF32F025B580FFE656B31C /* TranscriptSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptSheet.swift; sourceTree = "<group>"; };
+		2CA261364F6483D3E1D07990 /* ContainerMountsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerMountsTests.swift; sourceTree = "<group>"; };
 		2CD910CDF81D1FB6B5AE3840 /* Canopy.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Canopy.icns; sourceTree = "<group>"; };
 		2D0D9FD9FF67751D32B9529D /* MergeWorktreeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeWorktreeSheet.swift; sourceTree = "<group>"; };
 		334F06A81ABA6B06194B661A /* SettingsIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsIsolationTests.swift; sourceTree = "<group>"; };
@@ -471,6 +475,7 @@
 		D3C0024290E6FE6B665BDD82 /* Sandbox */ = {
 			isa = PBXGroup;
 			children = (
+				15DFD42E01F410B315CF2211 /* ContainerMounts.swift */,
 				153C9E9BB2DB42CE05445540 /* KeychainItem.swift */,
 				F52DA9558CC47FC8AE104017 /* SandboxFiles.swift */,
 				6B99B1D8AF137FBA3B3BC5E3 /* SandboxProfile.swift */,
@@ -524,6 +529,7 @@
 				FA8AF7C6D09F86A6137426F6 /* ConfigIsolationGuardTests.swift */,
 				EE8E84C59072CFF517F2E0A2 /* ConfinedGitTests.swift */,
 				C81FDDD6955C0F98872E602B /* ContainerImageBuilderTests.swift */,
+				2CA261364F6483D3E1D07990 /* ContainerMountsTests.swift */,
 				1DC067F40D9AF4F8D67CBC04 /* ContainerSandboxE2ETests.swift */,
 				003A0DC69BD1C86D9DC082B4 /* ConversationTests.swift */,
 				949F9A98DDF728757AFD830A /* CreateWorktreeTrimTests.swift */,
@@ -719,6 +725,7 @@
 				CCB025A431470A0DCD63785B /* CodexAdapter.swift in Sources */,
 				216CA915FF3647FAB9BD25BB /* CommandPaletteView.swift in Sources */,
 				A81E79BF1DEB7FDB08AE364B /* ContainerImageBuilder.swift in Sources */,
+				D2385560E68E25C61615F1D0 /* ContainerMounts.swift in Sources */,
 				54F01BBD042D8ED56E51C8C2 /* EditProjectSheet.swift in Sources */,
 				A76F71582F1364D48A52A2D7 /* GitService.swift in Sources */,
 				B44CE17C1CF9BA41D411CE90 /* HelpView.swift in Sources */,
@@ -802,6 +809,7 @@
 				1B2B72490093FDAA09157C01 /* ConfigIsolationGuardTests.swift in Sources */,
 				45D778E3CD157A28601C38E8 /* ConfinedGitTests.swift in Sources */,
 				7D893C4E9CB4191632B869A6 /* ContainerImageBuilderTests.swift in Sources */,
+				2E4F62FD269CAE2D527EA086 /* ContainerMountsTests.swift in Sources */,
 				C727214786425B7141AE52A6 /* ContainerSandboxE2ETests.swift in Sources */,
 				7D66FCC970CEC3B2663F2AA8 /* ConversationTests.swift in Sources */,
 				06DB2B91D0DFC978E1F49EF1 /* CreateWorktreeTrimTests.swift in Sources */,

@@ -89,6 +89,9 @@ extension AppState {
             }
             guard current() != nil, terminalSessions[id] === terminal else { return removeSandbox(of: id) }
         }
+        if case .run = plan, sandboxBackend(for: session) == .appleContainer, let reason = prepareContainer(for: session) {
+            plan = .refuse(reason)
+        }
         switch plan {
         case .refuse(let reason):
             terminal.launchRefusal = reason
@@ -170,8 +173,8 @@ extension AppState {
         }
         if backend == .appleContainer,
            SandboxBackend.isUnsafeContainerWorkingDirectory(session.workingDirectory) {
-            // Mounting $HOME overlaps the ~/.claude mounts and breaks the VM
-            // (silently empty workdir, or an unkillable hang).
+            // It would hand over the whole home folder. And overlapping
+            // mounts can leave the folder empty, or hang the VM for good.
             return .refuse("An Apple container can't run in your home folder or above it. Use a project folder, or turn the sandbox off.")
         }
         // A VM brings its own agent.
@@ -180,6 +183,9 @@ extension AppState {
         }
 
         var flags = effectiveFlags(for: session), sandbox = ""
+        if backend == .claudeNative, agent.flag(["--settings"], in: flags) != nil {
+            return .refuse("Canopy turns Claude's sandbox on with Claude's --settings flag, and only one of those counts. Remove it from this session's Claude flags, and put those settings in .claude/settings.local.json in the folder.")
+        }
         if backend == .canopy {
             switch confine(session, agent, flags: flags) {
             case .refuse(let reason):
@@ -261,15 +267,6 @@ extension AppState {
         terminalSessions[session.id]?.runningSandbox ?? sandboxBackend(for: session)
     }
 
-    /// Builds the claude command for a session. The backend comes from the
-    /// per-session resolution above; flags and image resolve through the
-    /// normal project → global chain.
-    ///
-    /// Worktree sessions additionally mount the project's main repository:
-    /// the worktree's `.git` file points there, so git inside the container
-    /// is broken without it. Only for real worktrees -- a worktree is never
-    /// inside the repo, so the mounts can't overlap (overlapping virtiofs
-    /// mounts are silently dropped or hang the VM).
     /// Host paths a session needs mounted beyond its own working directory.
     ///
     /// Worktree sessions get the project's MAIN repository: a worktree's
@@ -318,6 +315,9 @@ extension AppState {
         session.agent == .claude ? effectiveClaudeFlags(for: session) : agentFlags(for: session)
     }
 
+    /// Builds the claude command for a session. The backend comes from the
+    /// per-session resolution above; flags and image resolve through the
+    /// normal project → global chain.
     func claudeCommand(for session: SessionInfo, flags: String? = nil) -> String {
         let project = projects.first { $0.id == session.projectId }
         let extraMounts = extraMountPaths(for: session)
@@ -328,7 +328,8 @@ extension AppState {
             containerFlags: project?.containerFlags ?? settings.containerFlags,
             extraMountPaths: extraMounts,
             disableAltScreen: settings.disableAltScreen,
-            vmName: vm(for: session)?.name
+            vmName: vm(for: session)?.name,
+            containerScript: sandboxFiles(of: session.id).container
         )
     }
 
